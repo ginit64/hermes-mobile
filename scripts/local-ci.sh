@@ -13,7 +13,8 @@
 # Needs Linux x86_64 with nix (flakes), git, python3, curl, and /dev/kvm for
 # `instrumented`. LOCAL_CI_EMULATOR_PORT picks the emulator port (default 5560).
 # Logs and reports land in build/local-ci/<commit>/; the exit status is non-zero
-# when any job fails.
+# when any job fails. A green run of every job (no JOB arguments) keeps the unsigned
+# release APK in build/release-candidates/<commit>/ for scripts/release.sh.
 #
 # shellcheck disable=SC2016,SC2329  # single-quoted bodies run in other shells; jobs are called by name
 set -euo pipefail
@@ -28,7 +29,7 @@ while (($#)); do
   case "$1" in
     --rev) rev="$2"; shift 2 ;;
     --base) base="$2"; shift 2 ;;
-    -h | --help) sed -n '2,16p' "$0" | cut -c3-; exit 0 ;;
+    -h | --help) sed -n '2,17p' "$0" | cut -c3-; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) jobs+=("$1"); shift ;;
   esac
@@ -139,6 +140,7 @@ job_smoke() {
   (cd "$SRC" && python3 .github/scripts/verify_release_apk.py --identity-only \
     --apk app/build/outputs/apk/release/app-release-unsigned.apk \
     --version-name "$version" --version-code "$code" --aapt "$aapt")
+  cp "$SRC/app/build/outputs/apk/release/app-release-unsigned.apk" "$OUT/"
   detail "release $version ($code)"
 }
 
@@ -277,4 +279,11 @@ done
   done
   echo "Logs: $OUT"
 } | tee "$OUT/summary.txt"
+if ((failed == 0)) && [[ "${jobs[*]}" == "${ALL_JOBS[*]}" ]]; then
+  candidate="$ROOT/build/release-candidates/$sha"
+  rm -rf "$candidate"
+  mkdir -p "$candidate"
+  cp "$OUT/app-release-unsigned.apk" "$OUT/summary.txt" "$candidate/"
+  echo "Release candidate: $candidate"
+fi
 exit "$failed"
