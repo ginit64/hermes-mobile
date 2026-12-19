@@ -303,7 +303,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version-file: wireguard/tools/libhermeswg/go.mod
+          # Same Go as the shipped library: keep in sync with GO_VERSION in wireguard/tools/libhermeswg/Makefile.
+          go-version: '1.27.5'
           cache-dependency-path: wireguard/tools/libhermeswg/go.sum
 
       # The in-app WireGuard core (wireguard-go + netstack): two user-space peers on loopback.
