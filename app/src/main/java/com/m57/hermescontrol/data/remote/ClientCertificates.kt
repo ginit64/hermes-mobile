@@ -130,6 +130,31 @@ object ClientCertificates {
     /** Persistent generation isolates late cache responses from a previous TLS identity. */
     fun cacheKey(url: HttpUrl): String = registry.cacheKey(url) + "#ca=" + ServerCaRestrictions.cacheKey(url)
 
+    /**
+     * Worker thread. The configured client certificate for [host]:[port] when the
+     * server's key types and issuers accept it; null otherwise.
+     */
+    internal fun clientCertificate(
+        host: String?,
+        port: Int,
+        keyTypes: Array<out String>?,
+        principals: Array<out Principal>?,
+    ): Pair<PrivateKey, Array<X509Certificate>>? {
+        return try {
+            if (host.isNullOrBlank() || port !in 1..65535) {
+                return null
+            }
+            val origin = CertificateOrigin.parse(host, port.toString())
+            val alias = registry.selected(origin) { available(it, keyTypes, principals) } ?: return null
+            if (state.value[origin.storageKey] != alias) return null
+            val privateKey = key(alias) ?: return null
+            val certificateChain = chain(alias) ?: return null
+            privateKey to certificateChain
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     internal fun invalidateServerCa(origin: CertificateOrigin) = sockets.invalidate(origin)
 
     /** UI only. The result is a draft; this function never writes bindings. */

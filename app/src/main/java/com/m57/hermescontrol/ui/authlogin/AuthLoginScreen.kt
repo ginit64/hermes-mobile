@@ -5,7 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -58,7 +57,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.m57.hermescontrol.R
@@ -74,6 +72,7 @@ import com.m57.hermescontrol.ui.common.SshTunnelButton
 import com.m57.hermescontrol.ui.common.WireGuardTunnelButton
 import com.m57.hermescontrol.ui.common.httpGatewayRequiringConfirmation
 import com.m57.hermescontrol.ui.common.rememberHttpGatewayConfirmation
+import com.m57.hermescontrol.ui.signin.openSignInUrl
 import okhttp3.HttpUrl
 import com.m57.hermescontrol.ui.common.ExpressiveButton as Button
 import com.m57.hermescontrol.ui.common.ExpressiveCircularProgressIndicator as CircularProgressIndicator
@@ -190,7 +189,11 @@ fun AuthLoginScreen(
 
                         DashboardAuthMode.BROWSER -> {
                             viewModel.requestBrowserLogin(context) { url ->
-                                CustomTabsIntent.Builder().build().launchUrl(context, url.toUri())
+                                openSignInUrl(
+                                    context = context,
+                                    url = url,
+                                    onUserClosed = viewModel::cancelBrowserLogin,
+                                )
                             }
                         }
 
