@@ -82,7 +82,7 @@ The app connects to the Hermes dashboard over its REST API and WebSocket gateway
 
 Use HTTPS when the dashboard is reachable outside your local network. Plain HTTP does not encrypt the connection.
 See [Connecting to Hermes](https://github.com/Hy4ri/hermes-mobile/wiki/Connecting-to-Hermes) for token login, SSH tunnels, and other setups.
-If the host is only reachable over WireGuard, use **WireGuard tunnel** in the connection settings. It runs inside the app, so it works while another VPN app is active.
+If the host is only reachable over WireGuard, use **WireGuard tunnel** in the connection settings. It runs inside the app, so it works while another VPN app is active. Browser sign-in (Nous Portal or OIDC) opens in an in-app window that reaches the dashboard through the tunnel.
 
 ---
 
