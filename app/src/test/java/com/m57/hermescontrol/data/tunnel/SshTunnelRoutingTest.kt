@@ -88,7 +88,7 @@ class SshTunnelRoutingTest {
             assertThrows<IOException> {
                 SshTunnelRouting.remap(endpoint)
             }
-        assertEquals("SSH tunnel is not connected", error.message)
+        assertEquals("Tunnel is not connected", error.message)
     }
 
     @Test

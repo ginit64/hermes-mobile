@@ -2,24 +2,22 @@ package com.m57.hermescontrol.data.tunnel
 
 import android.content.Context
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.Closeable
 
 /**
- * Isolated SSH tunnel controller for the Add Gateway flow.
+ * Isolated tunnel controller for the Add Gateway flow.
  *
- * Uses its own [SshTunnelRoutingInstance] and [SshTunnelManagerInstance] so probing
- * or configuring a candidate gateway never disrupts or closes sockets on the
- * active [SshTunnelController] / [SshTunnelManager] singleton.
+ * Uses its own [SshTunnelRoutingInstance] and SSH and WireGuard managers so
+ * probing or configuring a candidate gateway never disrupts or closes sockets
+ * on the active [SshTunnelController] singletons.
  */
 internal class AddGatewayTunnel(
     context: Context? = null,
     knownHostsProvider: () -> KnownHostsFile? = { SshTunnelManager.currentKnownHosts() },
 ) : SshTunnelHost,
+    WireGuardTunnelHost,
     Closeable {
     companion object {
         private const val SETTLE_TIMEOUT_MS = 20_000L
@@ -27,24 +25,17 @@ internal class AddGatewayTunnel(
 
     internal val routing = SshTunnelRoutingInstance()
     internal val manager = SshTunnelManagerInstance(routing, knownHostsProvider, context)
+    internal val wireGuard = WireGuardTunnelManagerInstance(routing, context = context)
+    private val tunnels = TunnelSelector(manager, wireGuard)
 
     override val state: StateFlow<SshTunnelState> get() = manager.state
     override val activeOrigin: StateFlow<String?> get() = manager.activeOrigin
+    override val wireGuardState: StateFlow<SshTunnelState> get() = wireGuard.state
+    override val wireGuardActiveOrigin: StateFlow<String?> get() = wireGuard.activeOrigin
 
-    /** Starts, restarts, or stops the candidate tunnel so it matches [baseUrl]. */
+    /** Starts, restarts, or stops the candidate tunnels so they match [baseUrl]. */
     override fun applyForBaseUrl(baseUrl: String?) {
-        val parsed = baseUrl?.trim()?.toHttpUrlOrNull()
-        if (parsed == null) {
-            manager.apply(null)
-            return
-        }
-        val origin = tunnelOrigin(parsed)
-        val config = SshTunnelController.configFor(baseUrl)
-        if (config == null) {
-            manager.apply(null)
-            return
-        }
-        manager.apply(SshTunnelManagerInstance.Target(origin, parsed.host, parsed.port, config))
+        tunnels.applyForBaseUrl(baseUrl)
     }
 
     /**
@@ -54,14 +45,7 @@ internal class AddGatewayTunnel(
     suspend fun prepareForBaseUrl(
         baseUrl: String?,
         timeoutMs: Long = SETTLE_TIMEOUT_MS,
-    ): SshTunnelState {
-        applyForBaseUrl(baseUrl)
-        val current = state.value
-        if (current is SshTunnelState.Connected || current is SshTunnelState.Disabled) return current
-        return withTimeoutOrNull(timeoutMs) {
-            state.first { it !is SshTunnelState.Connecting }
-        } ?: state.value
-    }
+    ): SshTunnelState = tunnels.prepareForBaseUrl(baseUrl, timeoutMs)
 
     /** Configures a candidate [OkHttpClient.Builder] to route through this isolated tunnel. */
     fun configure(builder: OkHttpClient.Builder): OkHttpClient.Builder {
@@ -84,9 +68,12 @@ internal class AddGatewayTunnel(
         manager.forgetHostKey(host, port)
     }
 
-    /** Stops the candidate tunnel and clears its routing without affecting the active gateway. */
+    /** Stops the candidate tunnels and clears their routing without affecting the active gateway. */
     fun reset() {
-        manager.stop()
+        tunnels.stop()
+        // This routing belongs to the candidate alone; clear it even if no manager claimed it.
+        routing.configure(null, 0)
+        routing.activate(null)
     }
 
     override fun close() {

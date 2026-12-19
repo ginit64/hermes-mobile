@@ -39,7 +39,7 @@ class SshTunnelStoreTest {
         assertEquals("Could not read SSH tunnel settings", error.message)
         assertTrue(SshTunnelStore.loadFailed)
         val blocked = assertThrows<IOException> { SshTunnelRouting.requireReady("127.0.0.1", 9119) }
-        assertEquals("SSH tunnel is not connected", blocked.message)
+        assertEquals("Tunnel is not connected", blocked.message)
         verify(exactly = 0) { prefs.edit() }
     }
 
