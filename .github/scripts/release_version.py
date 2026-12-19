@@ -7,21 +7,24 @@ import sys
 
 def release_version(tag):
     match = re.fullmatch(
-        r"v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)"
+        r"v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)(?:\.([1-9][0-9]?))?"
         r"(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?",
         tag,
     )
     if not match:
         raise ValueError("Invalid release tag or versionCode components")
     major, minor, patch = map(int, match.group(1, 2, 3))
-    code = major * 10_000 + minor * 100 + patch
+    # vX.Y.Z.N is the fork's Nth release on upstream X.Y.Z. Two digits per part
+    # sort it after X.Y.Z and before X.Y.(Z+1), so each release can update the last.
+    revision = int(match.group(4) or 0)
+    code = ((major * 100 + minor) * 100 + patch) * 100 + revision
     if not 1 <= code <= 2_100_000_000:
         raise ValueError("Invalid Android versionCode")
     return {
         "tag": tag,
         "version": tag[1:],
         "code": code,
-        "prerelease": "true" if match.group(4) else "false",
+        "prerelease": "true" if match.group(5) else "false",
     }
 
 
