@@ -50,7 +50,26 @@ chmod +x ktlint
 ./ktlint --format <file>                    # auto-fix
 ```
 
-**No SDK? CI handles everything** — push small and watch the checks below.
+### Local CI — the gate on this fork
+
+GitHub Actions is disabled on this fork and stays off. `scripts/local-ci.sh` is the CI gate: it runs
+the jobs of `android.yml`, `android-main-smoke.yml` and `codeql.yml` against one commit, from a clean
+worktree, in the pure Nix dev shell (`nix develop -i`), without a Gradle daemon or build cache.
+
+```bash
+scripts/local-ci.sh                          # every job against HEAD (needs /dev/kvm)
+scripts/local-ci.sh unit go                  # selected jobs: see --help
+scripts/local-ci.sh --rev <sha> --base main  # another commit; CodeQL "new" means changed since main
+```
+
+- Commit first: uncommitted changes are never tested. Logs and reports go to `build/local-ci/<commit>/`.
+- Run it before opening or updating a PR and put its summary in the PR description.
+- The workflow files remain the definition of each job. When you change a workflow, change the script to match.
+- Differences from GitHub: the instrumented job runs on the AOSP API 34 image (nixpkgs has no `aosp_atd`
+  for API 34), and a CodeQL finding counts as new when it is in a file changed since `--base`. The PR
+  template check needs a PR body and is not run.
+- The full run builds the app several times and boots an emulator; close other emulators and Gradle
+  builds first.
 
 ### Nix dev shell & Compose preview rendering
 
@@ -70,6 +89,8 @@ nix develop -c android --no-metrics preview render app \
 - Preview renders inspect layout/theme/fontScale only — they do not replace device or emulator verification.
 
 ### CI by event
+
+The workflows below are disabled on this fork; `scripts/local-ci.sh` runs their jobs locally.
 
 - **PR** (`.github/workflows/android.yml`): branch protection requires **CI Summary**.
   A docs-only PR skips Android work, but the template still applies to outside contributors.
@@ -306,6 +327,7 @@ git checkout main && git pull origin main
 git checkout -b fix/issue-N-description    # or feat/...
 # make changes, run ./gradlew ktlintFormat ktlintCheck (requires Android SDK)
 git commit -m "fix(#N): description"
+scripts/local-ci.sh                        # the CI gate: every job against the committed HEAD
 git push -u origin HEAD
 gh pr create --base main --title "fix(#N): description" --body "Closes #N"
 ```
@@ -333,7 +355,8 @@ gh pr create --base main --title "fix(#N): description" --body "Closes #N"
 
 ## Things to Avoid
 
-- Don't run `./gradlew` tasks without an Android SDK — CI handles compilation, lint, and tests.
+- Don't run `./gradlew` tasks outside an Android SDK; use `nix develop -c ./gradlew ...`.
+- Don't open or update a PR without a green `scripts/local-ci.sh` run: no remote CI will catch failures.
 - In unit tests that call `mockkObject(...)` on singletons (`AuthManager`, `ApiClient`, `HermesWsClient`, `NetworkMonitor`, `ChatNotificationService`, `ProfileSwitchCoordinator`, etc.), explicitly `unmockkObject(...)` / `unmockkAll()` in `@After` alongside `Dispatchers.resetMain()` so mocks do not leak across test classes.
 - `.gitignore` ignores `*.py` repo-wide; new Python automation under `.github/scripts/` needs an explicit negation (`.github/scripts/*.py` is already negated).
 - Don't remove `@OptIn(ExperimentalMaterial3Api::class)` from screens that use
