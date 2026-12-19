@@ -104,6 +104,12 @@ class AuthLoginViewModel(
     val uiState: StateFlow<AuthLoginUiState> = _uiState.asStateFlow()
 
     internal val addGatewayTunnel = if (addGateway) AddGatewayTunnel(app) else null
+
+    override fun onCleared() {
+        addGatewayTunnel?.dispose()
+        super.onCleared()
+    }
+
     private var draftSelection: String? = null
     private var draftAuthGeneration = 0L
     private var activeTransport: ServerEndpoint? = null

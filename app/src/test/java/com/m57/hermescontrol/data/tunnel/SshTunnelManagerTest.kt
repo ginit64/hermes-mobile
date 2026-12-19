@@ -63,8 +63,6 @@ class SshTunnelManagerTest {
         every { session.hostKeyRepository = capture(repository) } returns Unit
         every { session.connect(any<Int>()) } answers { connect(repository.captured) }
         every { session.isConnected } returns true
-        every { session.setPortForwardingL(any<String>(), any<Int>(), any<String>(), any<Int>()) } answers
-            { secondArg() }
         SshTunnelManager.jschFactory = { jsch }
         return session
     }
@@ -88,7 +86,9 @@ class SshTunnelManagerTest {
             SshTunnelManager.acceptPendingHostKey(pending.host, pending.keyType, pending.fingerprint)
             withTimeout(5000) { SshTunnelManager.state.first { it is SshTunnelState.Connected } }
             assertEquals(1, KnownHosts.parse(hostsFile.readText()).size)
-            assertEquals(target.host, SshTunnelRouting.current()?.host)
+            val route = requireNotNull(SshTunnelRouting.current())
+            assertEquals(target.host, route.host)
+            assertEquals(ForwardSecret.SIZE, requireNotNull(route.secret).size)
             assertEquals(target.origin, SshTunnelManager.activeOrigin.value)
         }
 

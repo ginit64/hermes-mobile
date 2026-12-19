@@ -5,6 +5,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
 
 /**
@@ -101,13 +102,33 @@ open class TunnelConfigStore<T>(
     }
 }
 
+/** Canonical host spelling used by both tunnel routing and stored origins. */
+internal fun canonicalTunnelHost(host: String): String =
+    okhttp3.HttpUrl
+        .Builder()
+        .scheme("http")
+        .host(host.removeSurrounding("[", "]"))
+        .build()
+        .host
+
+/** Canonical host and effective port of an http(s) URL, or null when it does not parse. */
+internal fun tunnelOriginHostPort(origin: String?): Pair<String, Int>? {
+    val parsed = origin?.trim()?.toHttpUrlOrNull() ?: return null
+    if (parsed.scheme != "http" && parsed.scheme != "https") return null
+    return canonicalTunnelHost(parsed.host) to parsed.port
+}
+
 /**
  * Whether [origin]'s traffic must go through a tunnel of either kind. Also true
  * while either store failed to load, so an unreadable setting never turns into
- * a direct connection.
+ * a direct connection. Matches stored origins by canonical host and port across
+ * both stores, exactly like the socket routing does (scheme-agnostic).
  */
-fun tunnelRequiredFor(origin: String?): Boolean =
-    SshTunnelStore.loadFailed ||
-        WireGuardTunnelStore.loadFailed ||
-        SshTunnelStore.get(origin)?.enabled == true ||
-        WireGuardTunnelStore.get(origin)?.enabled == true
+fun tunnelRequiredFor(origin: String?): Boolean {
+    if (SshTunnelStore.loadFailed || WireGuardTunnelStore.loadFailed) return true
+    val destination = tunnelOriginHostPort(origin) ?: return false
+    return (
+        SshTunnelStore.all().filterValues { it.enabled }.keys +
+            WireGuardTunnelStore.all().filterValues { it.enabled }.keys
+    ).any { tunnelOriginHostPort(it) == destination }
+}

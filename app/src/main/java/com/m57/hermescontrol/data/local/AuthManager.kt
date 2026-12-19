@@ -11,6 +11,7 @@ import com.m57.hermescontrol.data.config.ServerStoreMigration
 import com.m57.hermescontrol.data.config.ServerStoreSerializer
 import com.m57.hermescontrol.data.config.ServerUrlMigration
 import com.m57.hermescontrol.data.config.migrateConnectionAuthParam
+import com.m57.hermescontrol.data.config.resolveBaseUrl
 import com.m57.hermescontrol.data.config.resolvedBaseUrl
 import com.m57.hermescontrol.data.config.resolvedHost
 import com.m57.hermescontrol.data.config.resolvedPort
@@ -27,6 +28,7 @@ import com.m57.hermescontrol.data.session.ActiveSessionHolder
 import com.m57.hermescontrol.data.tunnel.SshTunnelController
 import com.m57.hermescontrol.data.tunnel.SshTunnelStore
 import com.m57.hermescontrol.data.tunnel.WireGuardTunnelStore
+import com.m57.hermescontrol.data.tunnel.tunnelOriginOf
 import com.m57.hermescontrol.notification.NotificationEnrollmentCleanup
 import com.m57.hermescontrol.profilelock.ProfileLock
 import com.m57.hermescontrol.theme.CustomThemeOptions
@@ -397,13 +399,53 @@ object AuthManager {
     fun getConnectionProfiles(): List<ConnectionProfile> = serverStore.getLatestState().connectionProfiles
 
     fun saveConnectionProfiles(profiles: List<ConnectionProfile>) {
-        val old = getConnectionProfiles()
+        val oldState = serverStore.getLatestState()
+        val old = oldState.connectionProfiles
         serverStore.update { it.copy(connectionProfiles = profiles) }
         old.forEach { profile ->
             val saved = profiles.firstOrNull { it.id == profile.id }
             if (saved == null || profile.baseUrl?.trimEnd('/') != saved.baseUrl?.trimEnd('/')) {
                 retireNotificationOrigin(profile.id, saved?.baseUrl?.trimEnd('/'))
             }
+        }
+        cleanupTunnelSettings(
+            oldProfiles = old,
+            newProfiles = profiles,
+            oldFallbackBaseUrl = oldState.baseUrl,
+            newFallbackBaseUrl = serverStore.getLatestState().baseUrl,
+        )
+    }
+
+    private fun ConnectionProfile.tunnelOrigin(fallbackBaseUrl: String?): String? =
+        runCatching { tunnelOriginOf(this.resolveBaseUrl(fallbackBaseUrl)) }.getOrNull()
+
+    /**
+     * Deletes tunnel settings (and stops the active tunnel) for origins no
+     * local connection profile references anymore. Server-side Hermes profiles
+     * never reference tunnel settings.
+     */
+    private fun cleanupTunnelSettings(
+        oldProfiles: List<ConnectionProfile>,
+        newProfiles: List<ConnectionProfile>,
+        oldFallbackBaseUrl: String?,
+        newFallbackBaseUrl: String?,
+    ) {
+        val oldOrigins = oldProfiles.mapNotNull { it.tunnelOrigin(oldFallbackBaseUrl) }.toSet()
+        val newOrigins = newProfiles.mapNotNull { it.tunnelOrigin(newFallbackBaseUrl) }.toSet()
+        val removed = oldOrigins - newOrigins
+        if (removed.isEmpty()) return
+        removed.forEach { origin ->
+            if (SshTunnelStore.all().containsKey(origin)) {
+                runCatching { SshTunnelStore.delete(origin) }
+            }
+            if (WireGuardTunnelStore.all().containsKey(origin)) {
+                runCatching { WireGuardTunnelStore.delete(origin) }
+            }
+        }
+        val activeSsh = SshTunnelController.activeOrigin.value
+        val activeWireGuard = SshTunnelController.wireGuardActiveOrigin.value
+        if (removed.any { it == activeSsh || it == activeWireGuard }) {
+            SshTunnelController.stop()
         }
     }
 
@@ -889,6 +931,7 @@ object AuthManager {
                 ensureDefaultSelected()
                 DEFAULT_PROFILE_ID
             }
+        val stateBefore = serverStore.getLatestState()
         serverStore.update { state ->
             val profiles =
                 state.connectionProfiles.map { profile ->
@@ -913,6 +956,13 @@ object AuthManager {
                 connectionProfiles = profiles,
             )
         }
+        val stateAfter = serverStore.getLatestState()
+        cleanupTunnelSettings(
+            oldProfiles = stateBefore.connectionProfiles,
+            newProfiles = stateAfter.connectionProfiles,
+            oldFallbackBaseUrl = stateBefore.baseUrl,
+            newFallbackBaseUrl = normalized,
+        )
         retireNotificationOrigin(selectedId, normalized.trimEnd('/'))
     }
 

@@ -46,11 +46,13 @@ $(GRADLE_USER_HOME)/caches/golang/$(GO_TARBALL):
 	echo "$(GO_HASH_$(GO_PLATFORM))  $@.tmp" | sha256sum -c && \
 	mv "$@.tmp" "$@"'
 
-$(BUILDDIR)/go-$(GO_VERSION)/.prepared: $(GRADLE_USER_HOME)/caches/golang/$(GO_TARBALL)
+$(BUILDDIR)/go-$(GO_VERSION)/.prepared: $(GRADLE_USER_HOME)/caches/golang/$(GO_TARBALL) goruntime-boottime-over-monotonic.diff
 	mkdir -p "$(dir $@)"
-	flock "$@.lock" -c ' \
-	[ -f "$@" ] && exit 0; \
-	tar -C "$(dir $@)" --strip-components=1 -xzf "$^" && \
+	flock "$(BUILDDIR)/go-$(GO_VERSION).prepared.lock" -c ' \
+	if [ -f "$@" ] && [ "$@" -nt "$(GRADLE_USER_HOME)/caches/golang/$(GO_TARBALL)" ] && [ "$@" -nt goruntime-boottime-over-monotonic.diff ]; then exit 0; fi; \
+	echo "$(GO_HASH_$(GO_PLATFORM))  $(GRADLE_USER_HOME)/caches/golang/$(GO_TARBALL)" | sha256sum -c - && \
+	rm -rf "$(dir $@)" && mkdir -p "$(dir $@)" && \
+	tar -C "$(dir $@)" --strip-components=1 -xzf "$(GRADLE_USER_HOME)/caches/golang/$(GO_TARBALL)" && \
 	patch -p1 -f -N -r- -d "$(dir $@)" < goruntime-boottime-over-monotonic.diff && \
 	touch "$@"'
 

@@ -2341,7 +2341,6 @@
     <string name="ssh_tunnel_error_unknown">Error en el túnel SSH.</string>
     <string name="ssh_tunnel_error_host_key_unconfirmed">Túnel SSH: confirma la clave del host en los ajustes del túnel SSH (huella %1$s).</string>
     <string name="ssh_tunnel_error_load">No se pudieron cargar los ajustes del túnel SSH. Los ajustes existentes no se pueden sobrescribir.</string>
-    <string name="ssh_tunnel_loopback_warning">El túnel se vincula a un puerto local en 127.0.0.1; otras aplicaciones en este dispositivo pueden conectarse al puerto local abierto.</string>
     <string name="hosted_rooms_title">Salas alojadas</string>
     <string name="hosted_offline">Conéctate a un gateway para abrir salas alojadas</string>
     <string name="hosted_unavailable">Este gateway no admite salas alojadas</string>

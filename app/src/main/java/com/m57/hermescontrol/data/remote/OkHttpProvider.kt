@@ -4,6 +4,7 @@ import com.m57.hermescontrol.BuildConfig
 import com.m57.hermescontrol.data.tunnel.SshTunnelDns
 import com.m57.hermescontrol.data.tunnel.SshTunnelInterceptor
 import com.m57.hermescontrol.data.tunnel.SshTunnelProxySelector
+import com.m57.hermescontrol.data.tunnel.SshTunnelRouting
 import com.m57.hermescontrol.data.tunnel.SshTunnelSocketFactory
 import com.m57.hermescontrol.data.ws.ConnectionHealth
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -69,6 +70,16 @@ object OkHttpProvider {
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .build()
+    }
+
+    /**
+     * Tunnel-aware variant of [external] for auxiliary clients (relay, live
+     * voice) whose URL may be a tunneled dashboard origin. Never carries
+     * dashboard cookies or session headers; [external] stays unrouted for
+     * third-party update checks.
+     */
+    val routedExternal: OkHttpClient by lazy {
+        SshTunnelRouting.configureOkHttp(external.newBuilder()).build()
     }
 
     // WebSocket-optimized variant (infinite read timeout, ping interval)

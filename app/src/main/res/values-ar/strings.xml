@@ -2331,7 +2331,6 @@
     <string name="ssh_tunnel_error_unknown">فشل نفق SSH.</string>
     <string name="ssh_tunnel_error_host_key_unconfirmed">نفق SSH: أكّد مفتاح المضيف في إعدادات نفق SSH (البصمة %1$s).</string>
     <string name="ssh_tunnel_error_load">تعذر تحميل إعدادات نفق SSH. لا يمكن الكتابة فوق الإعدادات الحالية.</string>
-    <string name="ssh_tunnel_loopback_warning">يرتبط النفق بمنفذ محلي على 127.0.0.1؛ قد تتصل تطبيقات أخرى على هذا الجهاز بالمنفذ المحلي المفتوح.</string>
     <string name="hosted_activity_unavailable">نشاط الأعضاء غير متاح</string>
     <string name="hosted_activity_empty">لم يُبلَّغ عن نشاط مباشر للأعضاء</string>
     <string name="hosted_activity_queued">في الانتظار</string>

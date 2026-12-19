@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
+import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
@@ -27,9 +28,14 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Public tunnel state, rendered by the login and connection screens. Shared by
@@ -76,6 +82,9 @@ enum class SshTunnelFailure {
     /** The WireGuard handshake worked, but the dashboard address did not accept a connection. */
     WIREGUARD_DASHBOARD,
 
+    /** The dashboard's host name did not resolve through the WireGuard tunnel's DNS servers. */
+    WIREGUARD_DASHBOARD_NAME,
+
     /** The native WireGuard device or its forward could not start. */
     WIREGUARD_FAILED,
 }
@@ -110,7 +119,7 @@ internal open class SshTunnelManagerInstance(
         private const val MAX_BACKOFF_MS = 60_000L
         private const val KNOWN_HOSTS_FILE = "ssh_known_hosts"
         private const val LOCAL_HOST = "127.0.0.1"
-        private const val PORT_ATTEMPTS = 3
+        private const val CHANNEL_CONNECT_TIMEOUT_MS = 15_000
     }
 
     /** One dashboard origin plus the settings that reach it. */
@@ -144,6 +153,7 @@ internal open class SshTunnelManagerInstance(
     private var currentGen: Long = 0L
     private var target: Target? = null
     private var activeSession: Session? = null
+    private var activeForward: GatedLoopbackForward? = null
     private var pendingHostKey: PresentedHostKey? = null
 
     internal fun currentKnownHosts(): KnownHostsFile? = knownHosts ?: sharedKnownHosts?.invoke()
@@ -214,8 +224,11 @@ internal open class SshTunnelManagerInstance(
 
         val captureGen = ++currentGen
         val oldSession = activeSession
+        val oldForward = activeForward
         activeSession = null
+        activeForward = null
         pendingHostKey = null
+        runCatching { oldForward?.stop() }
         runCatching { oldSession?.disconnect() }
         job?.cancel()
 
@@ -263,10 +276,13 @@ internal open class SshTunnelManagerInstance(
         val captureGen = if (matchesTarget) ++currentGen else currentGen
         if (matchesTarget) {
             val oldSession = activeSession
+            val oldForward = activeForward
             activeSession = null
+            activeForward = null
             pendingHostKey = null
             job?.cancel()
             routing.activate(null)
+            runCatching { oldForward?.stop() }
             runCatching { oldSession?.disconnect() }
             _state.value = SshTunnelState.Connecting
         }
@@ -296,10 +312,12 @@ internal open class SshTunnelManagerInstance(
         val owned = target != null
         currentGen++
         val session = activeSession
+        val forward = activeForward
         job?.cancel()
         job = null
         target = null
         activeSession = null
+        activeForward = null
         pendingHostKey = null
         _activeOrigin.value = null
 
@@ -310,6 +328,7 @@ internal open class SshTunnelManagerInstance(
             routing.activate(null)
         }
 
+        runCatching { forward?.stop() }
         runCatching { session?.disconnect() }
         _state.value = SshTunnelState.Disabled
     }
@@ -367,8 +386,15 @@ internal open class SshTunnelManagerInstance(
                         runCatching { running.session.disconnect() }
                         return
                     }
-                    routing.activate(SshTunnelRoute(target.host, target.port, running.localPort))
-                    _state.value = SshTunnelState.Connected(running.localPort)
+                    routing.activate(
+                        SshTunnelRoute(
+                            target.host,
+                            target.port,
+                            running.forward.localPort,
+                            running.forward.secret,
+                        ),
+                    )
+                    _state.value = SshTunnelState.Connected(running.forward.localPort)
                 }
 
                 attempt = 0
@@ -382,8 +408,12 @@ internal open class SshTunnelManagerInstance(
                         if (activeSession === running.session) {
                             activeSession = null
                         }
+                        if (activeForward === running.forward) {
+                            activeForward = null
+                        }
                     }
                 }
+                runCatching { running.forward.stop() }
                 runCatching { running.session.disconnect() }
             }
 
@@ -454,21 +484,28 @@ internal open class SshTunnelManagerInstance(
             activeSession = session
         }
 
+        var started: GatedLoopbackForward? = null
         try {
             session.connect(CONNECT_TIMEOUT_MS)
-            val localPort = forward(session, config)
+            val forward = startForward(session, config)
+            started = forward
             synchronized(this) {
                 if (generation != currentGen) {
-                    runCatching { session.disconnect() }
                     throw CancellationException("Stale generation")
                 }
+                activeForward = forward
             }
-            return Running(session, localPort)
+            return Running(session, forward)
         } catch (e: Throwable) {
+            val orphan = started
+            runCatching { orphan?.stop() }
             runCatching { session.disconnect() }
             synchronized(this) {
                 if (activeSession === session) {
                     activeSession = null
+                }
+                if (orphan != null && activeForward === orphan) {
+                    activeForward = null
                 }
             }
             if (repository.lastStatus == HostKeyStatus.CHANGED) throw HostKeyChangedException()
@@ -477,28 +514,49 @@ internal open class SshTunnelManagerInstance(
     }
 
     /**
-     * Binds the local end of the forward on a free loopback port. JSch can pick
-     * one itself, but an explicit port makes the failure (a port taken between
-     * reservation and bind) retryable instead of fatal.
+     * Binds the loopback listener that gates clients with a fresh secret and
+     * opens one JSch direct-tcpip channel per authenticated connection.
      */
-    private fun forward(
+    private fun startForward(
         session: Session,
         config: SshTunnelConfig,
-    ): Int {
-        var last: Throwable? = null
-        repeat(PORT_ATTEMPTS) {
-            val candidate = freeLoopbackPort()
+    ): GatedLoopbackForward {
+        val secret = ForwardSecret.generate()
+        val listener =
             try {
-                session.setPortForwardingL(LOCAL_HOST, candidate, config.remoteHost, config.remotePort)
-                return candidate
-            } catch (e: JSchException) {
-                last = e
-            }
-        }
-        throw ForwardException(last)
-    }
+                GatedLoopbackForward(secret) { _ ->
+                    val channel = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
+                    channel.setHost(config.remoteHost)
+                    channel.setPort(config.remotePort)
+                    channel.setOrgIPAddress(LOCAL_HOST)
+                    channel.setOrgPort(0)
+                    // JSch creates a new pipe on every getInputStream(); take both ends once, before connecting.
+                    val channelInput = channel.inputStream
+                    val channelOutput = channel.outputStream
+                    channel.connect(CHANNEL_CONNECT_TIMEOUT_MS)
+                    object : GatedLoopbackForward.ForwardChannel {
+                        override val input: InputStream = channelInput
 
-    private fun freeLoopbackPort(): Int = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
+                        override val output: OutputStream = channelOutput
+
+                        override fun close() {
+                            runCatching { channelInput.close() }
+                            runCatching { channelOutput.close() }
+                            runCatching { channel.disconnect() }
+                        }
+                    }
+                }
+            } catch (e: IOException) {
+                throw ForwardException(e)
+            }
+        try {
+            listener.start()
+        } catch (e: RuntimeException) {
+            listener.stop()
+            throw ForwardException(e)
+        }
+        return listener
+    }
 
     private fun failureOf(error: Throwable): SshTunnelFailure =
         when {
@@ -522,7 +580,7 @@ internal open class SshTunnelManagerInstance(
 
     private data class Running(
         val session: Session,
-        val localPort: Int,
+        val forward: GatedLoopbackForward,
     )
 
     private class HostKeyChangedException : Exception("SSH host key changed")
@@ -604,6 +662,218 @@ internal class KnownHostsFile(
 }
 
 internal object SshTunnelManager : SshTunnelManagerInstance(SshTunnelRouting)
+
+/**
+ * Loopback TCP forward that relays only connections that present [secret].
+ *
+ * Every accepted socket must deliver exactly [ForwardSecret.SIZE] bytes equal
+ * to [secret] within [SECRET_TIMEOUT_MS]; an authenticated connection is opened
+ * through [openChannel] and its bytes are pumped in both directions. At most
+ * [MAX_CONNECTIONS] connections are relayed at once and extras are closed
+ * immediately. Temporary accept failures back off and keep accepting; only
+ * [stop] closes the listener and ends the accept loop. [stop] also closes every
+ * live socket and channel.
+ */
+internal class GatedLoopbackForward(
+    val secret: ByteArray,
+    private val openChannel: (Socket) -> ForwardChannel,
+) {
+    /** The remote byte pipe opened for one authenticated connection. */
+    internal interface ForwardChannel {
+        val input: InputStream
+
+        val output: OutputStream
+
+        fun close()
+    }
+
+    private companion object {
+        private const val BACKLOG = 128
+        private const val SECRET_TIMEOUT_MS = 5_000
+        private const val ACCEPT_ERROR_BACKOFF_MS = 100L
+        private const val REVERSE_JOIN_MS = 1_000L
+        private const val BUFFER_SIZE = 8 * 1024
+        private const val MAX_CONNECTIONS = 64
+    }
+
+    init {
+        require(secret.size == ForwardSecret.SIZE) { "Forward secret must be ${ForwardSecret.SIZE} bytes" }
+    }
+
+    // IPv4 explicitly: Android's getLoopbackAddress() is ::1, but routes dial 127.0.0.1.
+    private val server = ServerSocket(0, BACKLOG, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
+
+    val localPort: Int = server.localPort
+
+    private val lock = Any()
+    private val openSockets = mutableSetOf<Socket>()
+    private val liveConnections = mutableSetOf<LiveConnection>()
+    private val active = AtomicInteger(0)
+
+    @Volatile
+    private var stopped = false
+
+    private val acceptThread =
+        Thread({ acceptLoop() }, "hermes-ssh-forward-accept").apply {
+            isDaemon = true
+        }
+
+    fun start() {
+        acceptThread.start()
+    }
+
+    fun stop() {
+        val (sockets, connections) =
+            synchronized(lock) {
+                if (stopped) return
+                stopped = true
+                Pair(openSockets.toList(), liveConnections.toList()).also {
+                    openSockets.clear()
+                    liveConnections.clear()
+                }
+            }
+        runCatching { server.close() }
+        connections.forEach { it.close() }
+        sockets.forEach { runCatching { it.close() } }
+    }
+
+    private fun acceptLoop() {
+        while (!stopped) {
+            val socket =
+                try {
+                    server.accept()
+                } catch (_: IOException) {
+                    if (stopped) return
+                    try {
+                        Thread.sleep(ACCEPT_ERROR_BACKOFF_MS)
+                    } catch (_: InterruptedException) {
+                        if (stopped) return
+                    }
+                    continue
+                }
+            if (stopped) {
+                runCatching { socket.close() }
+                return
+            }
+            Thread({ handle(socket) }, "hermes-ssh-forward-conn").apply {
+                isDaemon = true
+                start()
+            }
+        }
+    }
+
+    private fun handle(socket: Socket) {
+        var connection: LiveConnection? = null
+        var admitted = false
+        try {
+            val tracked =
+                synchronized(lock) {
+                    if (stopped) {
+                        false
+                    } else {
+                        openSockets += socket
+                        true
+                    }
+                }
+            if (!tracked) return
+
+            if (active.incrementAndGet() > MAX_CONNECTIONS) {
+                active.decrementAndGet()
+                return
+            }
+            admitted = true
+
+            socket.soTimeout = SECRET_TIMEOUT_MS
+            if (!ForwardSecret.accepts(secret, socket.getInputStream())) return
+            socket.soTimeout = 0
+
+            if (stopped) return
+            val channel = openChannel(socket)
+            val relayed = LiveConnection(socket, channel)
+            connection = relayed
+            val registered =
+                synchronized(lock) {
+                    if (stopped) {
+                        false
+                    } else {
+                        liveConnections += relayed
+                        true
+                    }
+                }
+            if (!registered) return
+            relay(relayed)
+        } catch (_: Exception) {
+            // Rejected secret, failed dial or closed relay: cleanup runs below.
+        } finally {
+            connection?.let { relayed ->
+                relayed.close()
+                synchronized(lock) { liveConnections -= relayed }
+            }
+            synchronized(lock) { openSockets -= socket }
+            runCatching { socket.close() }
+            if (admitted) active.decrementAndGet()
+        }
+    }
+
+    private fun relay(connection: LiveConnection) {
+        val clientInput = connection.socket.getInputStream()
+        val clientOutput = connection.socket.getOutputStream()
+        val channelInput = connection.channel.input
+        val channelOutput = connection.channel.output
+        val reverse =
+            Thread(
+                {
+                    try {
+                        pump(channelInput, clientOutput)
+                    } finally {
+                        connection.close()
+                    }
+                },
+                "hermes-ssh-forward-pump",
+            ).apply {
+                isDaemon = true
+                start()
+            }
+        try {
+            pump(clientInput, channelOutput)
+        } finally {
+            connection.close()
+            runCatching { reverse.join(REVERSE_JOIN_MS) }
+        }
+    }
+
+    private fun pump(
+        input: InputStream,
+        output: OutputStream,
+    ) {
+        val buffer = ByteArray(BUFFER_SIZE)
+        try {
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) return
+                if (read > 0) {
+                    output.write(buffer, 0, read)
+                    output.flush()
+                }
+            }
+        } catch (_: IOException) {
+            // Either peer closed or failed; the relay closes both ends in its caller.
+        }
+    }
+
+    private class LiveConnection(
+        val socket: Socket,
+        val channel: ForwardChannel,
+    ) {
+        private val closed = AtomicBoolean(false)
+
+        fun close() {
+            if (!closed.compareAndSet(false, true)) return
+            runCatching { socket.close() }
+            runCatching { channel.close() }
+        }
+    }
+}
 
 /**
  * Compares a presented host key with the stored entries. The first contact is

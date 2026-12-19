@@ -68,6 +68,7 @@ fun sshTunnelFailureMessage(reason: SshTunnelFailure): Int =
         SshTunnelFailure.WIREGUARD_ENDPOINT -> R.string.wireguard_tunnel_error_endpoint_unreachable
         SshTunnelFailure.WIREGUARD_NO_HANDSHAKE -> R.string.wireguard_tunnel_error_no_handshake
         SshTunnelFailure.WIREGUARD_DASHBOARD -> R.string.wireguard_tunnel_error_dashboard
+        SshTunnelFailure.WIREGUARD_DASHBOARD_NAME -> R.string.wireguard_tunnel_error_dashboard_name
         SshTunnelFailure.WIREGUARD_FAILED -> R.string.wireguard_tunnel_error_failed
     }
 
@@ -332,6 +333,9 @@ private fun SshTunnelDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
+                    // Masked/value-based TextField compatibility boundary; keep VisualTransformation.
+                    // No autocorrect: the keyboard must neither learn nor "fix" key material.
+                    @Suppress("DEPRECATION")
                     OutlinedTextField(
                         value = draft.privateKey,
                         onValueChange = {
@@ -342,7 +346,9 @@ private fun SshTunnelDialog(
                         enabled = draft.enabled && !saving,
                         minLines = 3,
                         maxLines = 6,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions =
+                            KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     // Masked/value-based TextField compatibility boundary; keep VisualTransformation.
@@ -395,13 +401,6 @@ private fun SshTunnelDialog(
                     )
                 }
                 error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-                if (draft.enabled) {
-                    Text(
-                        text = stringResource(R.string.ssh_tunnel_loopback_warning),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
                 if (activeOrigin == origin) {
                     val persisted = persistedConfig
                     if (persisted != null) {

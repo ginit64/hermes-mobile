@@ -2172,7 +2172,6 @@
     <string name="ssh_tunnel_error_unknown">Le tunnel SSH a échoué.</string>
     <string name="ssh_tunnel_error_host_key_unconfirmed">Tunnel SSH  : confirmez la clé hôte dans les paramètres du tunnel SSH (empreinte digitale %1$s).</string>
     <string name="ssh_tunnel_error_load">Impossible de charger les paramètres du tunnel SSH. Les paramètres existants ne peuvent pas être écrasés.</string>
-    <string name="ssh_tunnel_loopback_warning">Le tunnel se lie à un port local sur 127.0.0.1 ; d\'autres applications sur cet appareil peuvent se connecter au port local ouvert.</string>
     <plurals name="sessions_live_work_subagents_desc">
         <item quantity="one">Sous-agent  %1$d en cours d\'exécution</item>
         <item quantity="other">Sous-agents  %1$d en cours d\'exécution</item>

@@ -2207,7 +2207,6 @@
     <string name="ssh_tunnel_error_unknown">Tunnel SSH: connessione non riuscita.</string>
     <string name="ssh_tunnel_error_host_key_unconfirmed">Tunnel SSH: conferma la chiave host nelle impostazioni del tunnel SSH (impronta %1$s).</string>
     <string name="ssh_tunnel_error_load">Impossibile caricare le impostazioni del tunnel SSH. Le impostazioni esistenti non possono essere sovrascritte.</string>
-    <string name="ssh_tunnel_loopback_warning">Il tunnel si collega a una porta locale su 127.0.0.1; altre app su questo dispositivo potrebbero connettersi alla porta locale aperta.</string>
     <string name="hosted_rooms_title">Stanze ospitate</string>
     <string name="hosted_offline">Connettiti a un gateway per aprire le stanze ospitate</string>
     <string name="hosted_unavailable">Questo gateway non supporta le stanze ospitate</string>
