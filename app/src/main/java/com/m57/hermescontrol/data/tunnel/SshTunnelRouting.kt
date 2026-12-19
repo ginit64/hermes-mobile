@@ -9,12 +9,13 @@ import java.net.SocketAddress
 import javax.net.SocketFactory
 
 /**
- * The single TCP destination that the shared OkHttp clients re-route into the
- * SSH tunnel.
+ * The single TCP destination that the shared OkHttp clients re-route into a
+ * tunnel's loopback forward (SSH or WireGuard; the routing predates
+ * WireGuard and kept its name).
  *
  * [host] and [port] are the dashboard origin's own address (the URL the app
- * would use on the SSH server); [localPort] is the loopback port that the SSH
- * local forward is listening on.
+ * uses); [localPort] is the loopback port that the tunnel's forward is
+ * listening on.
  */
 data class SshTunnelRoute(
     val host: String,
@@ -30,7 +31,7 @@ private fun canonicalHost(host: String): String =
         .build()
         .host
 
-/** Routing policy exists even while SSH is connecting: an enabled tunnel must never dial direct. */
+/** Routing policy exists even while a tunnel is connecting: an enabled tunnel must never dial direct. */
 internal open class SshTunnelRoutingInstance {
     private data class Destination(
         val host: String,
@@ -99,7 +100,10 @@ internal open class SshTunnelRoutingInstance {
     ): Boolean = route?.let { Destination(it.host, it.port).matches(host, port) } == true
 
     private fun storedDestinations(): List<Destination> =
-        SshTunnelStore.all().filterValues { it.enabled }.keys.mapNotNull { origin ->
+        (
+            SshTunnelStore.all().filterValues { it.enabled }.keys +
+                WireGuardTunnelStore.all().filterValues { it.enabled }.keys
+        ).mapNotNull { origin ->
             origin.toHttpUrlOrNull()?.let { Destination(it.host, it.port) }
         }
 
@@ -121,8 +125,10 @@ internal open class SshTunnelRoutingInstance {
         host: String,
         port: Int,
     ) {
-        if (SshTunnelStore.loadFailed || (required(host, port) && !covers(host, port))) {
-            throw java.io.IOException("SSH tunnel is not connected")
+        if (SshTunnelStore.loadFailed || WireGuardTunnelStore.loadFailed ||
+            (required(host, port) && !covers(host, port))
+        ) {
+            throw java.io.IOException("Tunnel is not connected")
         }
     }
 

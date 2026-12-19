@@ -31,7 +31,10 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.Base64
 
-/** Public tunnel state, rendered by the login and connection screens. */
+/**
+ * Public tunnel state, rendered by the login and connection screens. Shared by
+ * SSH and WireGuard tunnels; only SSH ever awaits a host key.
+ */
 sealed interface SshTunnelState {
     data object Disabled : SshTunnelState
 
@@ -60,6 +63,21 @@ enum class SshTunnelFailure {
     HOST_KEY_CHANGED,
     FORWARDING,
     UNKNOWN,
+
+    /** This device's CPU architecture has no build of the WireGuard library. */
+    WIREGUARD_UNAVAILABLE,
+
+    /** The WireGuard endpoint name did not resolve, or the local-network permission is missing. */
+    WIREGUARD_ENDPOINT,
+
+    /** The WireGuard peer never answered a handshake: wrong keys or endpoint, or blocked UDP. */
+    WIREGUARD_NO_HANDSHAKE,
+
+    /** The WireGuard handshake worked, but the dashboard address did not accept a connection. */
+    WIREGUARD_DASHBOARD,
+
+    /** The native WireGuard device or its forward could not start. */
+    WIREGUARD_FAILED,
 }
 
 /** A host key presented during the first connection to an SSH server. */
@@ -275,6 +293,7 @@ internal open class SshTunnelManagerInstance(
     }
 
     private fun stopLocked() {
+        val owned = target != null
         currentGen++
         val session = activeSession
         job?.cancel()
@@ -284,9 +303,12 @@ internal open class SshTunnelManagerInstance(
         pendingHostKey = null
         _activeOrigin.value = null
 
-        // Parent routing contract: configure(null) plus activate(null)
-        routing.configure(null, 0)
-        routing.activate(null)
+        // Parent routing contract: configure(null) plus activate(null). Skip it
+        // when idle: a WireGuard tunnel may own the shared routing instead.
+        if (owned) {
+            routing.configure(null, 0)
+            routing.activate(null)
+        }
 
         runCatching { session?.disconnect() }
         _state.value = SshTunnelState.Disabled

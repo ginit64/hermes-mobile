@@ -7,7 +7,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
- * Connects the stored per-origin SSH tunnel settings to the running tunnel.
+ * Connects the stored per-origin tunnel settings (SSH or WireGuard) to the
+ * running tunnel.
  *
  * Every place that changes the dashboard the app is talking to (app start,
  * connection-profile switch, sign-in URL, logout) calls [applyForBaseUrl]; a
@@ -31,50 +32,65 @@ internal interface SshTunnelHost {
     )
 }
 
-internal object SshTunnelController : SshTunnelHost {
-    private const val SETTLE_TIMEOUT_MS = 20_000L
+/** What the WireGuard editor needs from the tunnels that may carry its origin. */
+internal interface WireGuardTunnelHost {
+    val wireGuardState: StateFlow<SshTunnelState>
+    val wireGuardActiveOrigin: StateFlow<String?>
 
-    override val state: StateFlow<SshTunnelState> get() = SshTunnelManager.state
-    override val activeOrigin: StateFlow<String?> get() = SshTunnelManager.activeOrigin
+    fun applyForBaseUrl(baseUrl: String?)
+}
 
-    fun initialize(context: Context) {
-        SshTunnelManager.initialize(context)
-    }
+/** The SSH settings that apply to [baseUrl], when they are enabled and usable. */
+fun sshTunnelConfigFor(baseUrl: String?): SshTunnelConfig? =
+    SshTunnelStore.get(tunnelOriginOf(baseUrl))?.takeIf { it.enabled && it.problem() == null }
 
-    /** The tunnel settings that apply to [baseUrl], when they are usable. */
-    fun configFor(baseUrl: String?): SshTunnelConfig? {
-        val origin = originOf(baseUrl) ?: return null
-        val config = SshTunnelStore.get(origin) ?: return null
-        return config.takeIf { it.enabled && it.problem() == null }
-    }
+/** The WireGuard settings that apply to [baseUrl], when they are enabled and usable. */
+fun wireGuardTunnelConfigFor(baseUrl: String?): WireGuardTunnelConfig? =
+    WireGuardTunnelStore.get(tunnelOriginOf(baseUrl))?.takeIf { it.enabled && it.problem() == null }
 
-    /** Starts, restarts or stops the tunnel so it matches [baseUrl]. */
-    override fun applyForBaseUrl(baseUrl: String?) {
+/**
+ * The host a connection to [baseUrl] actually dials when a tunnel carries it:
+ * the SSH server or the WireGuard endpoint. Null when no tunnel applies. The
+ * Android 17 local-network check classifies this host, not the URL's.
+ */
+fun tunnelGateHostFor(baseUrl: String?): String? =
+    wireGuardTunnelConfigFor(baseUrl)?.endpointHost() ?: sshTunnelConfigFor(baseUrl)?.host
+
+/**
+ * Drives an SSH and a WireGuard manager that share one routing instance, so at
+ * most one of them carries traffic. WireGuard wins when both are enabled for an
+ * origin; the editors keep that from happening.
+ */
+internal class TunnelSelector(
+    val ssh: SshTunnelManagerInstance,
+    val wireGuard: WireGuardTunnelManagerInstance,
+) {
+    fun applyForBaseUrl(baseUrl: String?) {
         val parsed = baseUrl?.trim()?.toHttpUrlOrNull()
-        if (parsed == null) {
-            SshTunnelManager.apply(null)
-            return
-        }
+        val wireGuardConfig = wireGuardTunnelConfigFor(baseUrl)
+        val sshConfig = if (wireGuardConfig == null) sshTunnelConfigFor(baseUrl) else null
+        // Release the routing first: starting a manager claims it.
+        if (wireGuardConfig == null || parsed == null) wireGuard.apply(null)
+        if (sshConfig == null || parsed == null) ssh.apply(null)
+        if (parsed == null) return
         val origin = tunnelOrigin(parsed)
-        val config = configFor(baseUrl)
-        if (config == null) {
-            SshTunnelManager.apply(null)
-            return
+        wireGuardConfig?.let {
+            wireGuard.apply(WireGuardTunnelManagerInstance.Target(origin, parsed.host, parsed.port, it))
         }
-
-        SshTunnelManager.apply(SshTunnelManagerInstance.Target(origin, parsed.host, parsed.port, config))
+        sshConfig?.let { ssh.apply(SshTunnelManagerInstance.Target(origin, parsed.host, parsed.port, it)) }
     }
 
     /**
-     * [applyForBaseUrl], then waits for the first settled state so a caller can
-     * probe the dashboard in the same breath (a tunnel that is still dialing
-     * would just refuse the connection).
+     * [applyForBaseUrl], then waits for the first settled state of the tunnel
+     * that carries [baseUrl], so a caller can probe the dashboard in the same
+     * breath (a tunnel that is still dialing would just refuse the connection).
      */
     suspend fun prepareForBaseUrl(
         baseUrl: String?,
-        timeoutMs: Long = SETTLE_TIMEOUT_MS,
+        timeoutMs: Long,
     ): SshTunnelState {
         applyForBaseUrl(baseUrl)
+        val state = if (wireGuardTunnelConfigFor(baseUrl) != null) wireGuard.state else ssh.state
         val current = state.value
         if (current is SshTunnelState.Connected || current is SshTunnelState.Disabled) return current
         return withTimeoutOrNull(timeoutMs) {
@@ -83,7 +99,39 @@ internal object SshTunnelController : SshTunnelHost {
     }
 
     fun stop() {
-        SshTunnelManager.apply(null)
+        wireGuard.apply(null)
+        ssh.apply(null)
+    }
+}
+
+internal object SshTunnelController : SshTunnelHost, WireGuardTunnelHost {
+    private const val SETTLE_TIMEOUT_MS = 20_000L
+
+    private val tunnels = TunnelSelector(SshTunnelManager, WireGuardTunnelManager)
+
+    override val state: StateFlow<SshTunnelState> get() = SshTunnelManager.state
+    override val activeOrigin: StateFlow<String?> get() = SshTunnelManager.activeOrigin
+    override val wireGuardState: StateFlow<SshTunnelState> get() = WireGuardTunnelManager.state
+    override val wireGuardActiveOrigin: StateFlow<String?> get() = WireGuardTunnelManager.activeOrigin
+
+    fun initialize(context: Context) {
+        SshTunnelManager.initialize(context)
+        WireGuardTunnelManager.initialize(context)
+    }
+
+    /** Starts, restarts or stops the tunnels so they match [baseUrl]. */
+    override fun applyForBaseUrl(baseUrl: String?) {
+        tunnels.applyForBaseUrl(baseUrl)
+    }
+
+    /** See [TunnelSelector.prepareForBaseUrl]. */
+    suspend fun prepareForBaseUrl(
+        baseUrl: String?,
+        timeoutMs: Long = SETTLE_TIMEOUT_MS,
+    ): SshTunnelState = tunnels.prepareForBaseUrl(baseUrl, timeoutMs)
+
+    fun stop() {
+        tunnels.stop()
     }
 
     override fun acceptPendingHostKey(
@@ -100,6 +148,4 @@ internal object SshTunnelController : SshTunnelHost {
     ) {
         SshTunnelManager.forgetHostKey(host, port)
     }
-
-    private fun originOf(baseUrl: String?): String? = tunnelOriginOf(baseUrl)
 }

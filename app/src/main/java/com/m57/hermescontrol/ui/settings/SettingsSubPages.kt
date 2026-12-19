@@ -52,6 +52,7 @@ import com.m57.hermescontrol.profilelock.ProfileLockCard
 import com.m57.hermescontrol.ui.common.HermesScaffold
 import com.m57.hermescontrol.ui.common.NavIcon
 import com.m57.hermescontrol.ui.common.SshTunnelButton
+import com.m57.hermescontrol.ui.common.WireGuardTunnelButton
 import com.m57.hermescontrol.ui.settings.components.AboutSection
 import com.m57.hermescontrol.ui.settings.components.AppearanceSection
 import com.m57.hermescontrol.ui.settings.components.AssistantLaunchSection
@@ -125,6 +126,7 @@ internal fun SettingsConnectionPage(
             ) {
                 SettingsGroupHeader(title = stringResource(R.string.settings_connection_group_transport))
                 SshTunnelButton(baseUrl = state.baseUrl, onSaved = {})
+                WireGuardTunnelButton(baseUrl = state.baseUrl, onSaved = {})
             }
 
             if (providerAuthHealth.isNotEmpty()) {
