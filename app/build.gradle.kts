@@ -145,6 +145,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.browser)
+    implementation(libs.androidx.webkit)
 
     // Arch Components
     implementation(libs.androidx.lifecycle.runtime.compose)

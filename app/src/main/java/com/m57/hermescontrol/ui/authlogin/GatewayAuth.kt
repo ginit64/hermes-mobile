@@ -16,6 +16,8 @@ import com.m57.hermescontrol.data.remote.await
 import com.m57.hermescontrol.data.remote.nativeAuthClient
 import com.m57.hermescontrol.data.remote.nativeAuthorizeUrl
 import com.m57.hermescontrol.data.remote.redeemNativeCode
+import com.m57.hermescontrol.ui.signin.SignInBrowserUnsupportedException
+import com.m57.hermescontrol.ui.signin.TunnelSignInBrowser
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -190,6 +192,9 @@ sealed interface BrowserLoginResult {
 
     data object NoBrowser : BrowserLoginResult
 
+    /** The device's WebView cannot proxy the in-app sign-in browser through the tunnel. */
+    data object InAppBrowserUnsupported : BrowserLoginResult
+
     data class Denied(
         val error: String,
     ) : BrowserLoginResult
@@ -251,6 +256,9 @@ suspend fun runNativeBrowserLogin(
                 openBrowser(authorizeUrl.toString())
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: SignInBrowserUnsupportedException) {
+                Log.w(TAG, "In-app sign-in browser is unsupported", e)
+                return@use BrowserLoginResult.InAppBrowserUnsupported
             } catch (e: Exception) {
                 Log.w(TAG, "Could not open browser: ${e.javaClass.simpleName}")
                 return@use BrowserLoginResult.NoBrowser
@@ -267,6 +275,12 @@ suspend fun runNativeBrowserLogin(
             } catch (e: RuntimeException) {
                 // Cleanup must not replace the login result or coroutine cancellation.
                 Log.w(TAG, "Could not stop login service: ${e.javaClass.simpleName}")
+            }
+            try {
+                TunnelSignInBrowser.closeAll()
+            } catch (e: RuntimeException) {
+                // Cleanup must not replace the login result or coroutine cancellation.
+                Log.w(TAG, "Could not close sign-in browser: ${e.javaClass.simpleName}")
             }
         }
     }
@@ -336,6 +350,10 @@ fun browserLoginErrorText(
 
         BrowserLoginResult.NoBrowser -> {
             context.getString(R.string.auth_login_error_browser_no_browser)
+        }
+
+        BrowserLoginResult.InAppBrowserUnsupported -> {
+            context.getString(R.string.tunnel_signin_error_unsupported)
         }
 
         is BrowserLoginResult.Denied -> {

@@ -1,6 +1,5 @@
 package com.m57.hermescontrol.ui.chat.components
 
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,11 +27,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import com.m57.hermescontrol.R
 import com.m57.hermescontrol.applock.AlertDialog
 import com.m57.hermescontrol.theme.LocalHermesStatusColors
 import com.m57.hermescontrol.ui.chat.ReloginUiState
+import com.m57.hermescontrol.ui.signin.openSignInUrl
 import com.m57.hermescontrol.ui.common.ExpressiveCircularProgressIndicator as CircularProgressIndicator
 import com.m57.hermescontrol.ui.common.ExpressiveTextButton as TextButton
 
@@ -307,7 +306,11 @@ fun ReloginDialog(
                         enabled = !state.busy && state.browserSupported,
                         onClick = {
                             onStartBrowser { url ->
-                                CustomTabsIntent.Builder().build().launchUrl(context, url.toUri())
+                                openSignInUrl(
+                                    context = context,
+                                    url = url,
+                                    onUserClosed = onDismiss,
+                                )
                             }
                         },
                     ) {
