@@ -55,7 +55,7 @@ class SshTunnelSocketRoutingTest {
             assertEquals(1, forward.requestCount)
             SshTunnelRouting.activate(null)
             val error = assertThrows<IOException> { client.newCall(request).execute().close() }
-            assertEquals("SSH tunnel is not connected", error.message)
+            assertEquals("Tunnel is not connected", error.message)
             assertEquals(1, server.requestCount)
         }
     }
@@ -152,7 +152,7 @@ class SshTunnelSocketRoutingTest {
                         Request.Builder().url("http://gateway.internal:9119/api/status").build(),
                     ).execute()
             }
-        assertEquals("SSH tunnel is not connected", error.message)
+        assertEquals("Tunnel is not connected", error.message)
     }
 
     @Test
@@ -175,7 +175,7 @@ class SshTunnelSocketRoutingTest {
                         Request.Builder().url("http://gateway.internal:9119/api/status").build(),
                     ).execute()
             }
-        assertEquals("SSH tunnel is not connected", error.message)
+        assertEquals("Tunnel is not connected", error.message)
     }
 
     @Test

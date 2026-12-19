@@ -29,6 +29,7 @@ import com.m57.hermescontrol.data.session.ProfileSwitchCoordinator
 import com.m57.hermescontrol.data.tunnel.AddGatewayTunnel
 import com.m57.hermescontrol.data.tunnel.SshTunnelController
 import com.m57.hermescontrol.data.tunnel.SshTunnelState
+import com.m57.hermescontrol.data.tunnel.tunnelGateHostFor
 import com.m57.hermescontrol.ui.common.sshTunnelFailureMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -337,9 +338,9 @@ class AuthLoginViewModel(
         }
         permissionJob =
             viewModelScope.launch {
-                // LAN permission check MUST precede SSH connect/dial.
-                // When an SSH tunnel is configured, its host decides the network gate.
-                val tunnelHost = withContext(Dispatchers.IO) { SshTunnelController.configFor(url)?.host }
+                // LAN permission check MUST precede the tunnel connect/dial.
+                // When a tunnel is configured, the SSH host or WireGuard endpoint decides the network gate.
+                val tunnelHost = withContext(Dispatchers.IO) { tunnelGateHostFor(url) }
                 val required =
                     withContext(Dispatchers.IO) { requiresLocalNetworkPermission(sdkVersion, url, tunnelHost) }
                 if (attempt != permissionAttempt || !isCurrentLanTarget(url, profileId)) return@launch

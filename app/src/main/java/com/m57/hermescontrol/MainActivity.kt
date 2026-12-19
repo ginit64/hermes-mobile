@@ -47,6 +47,7 @@ import com.m57.hermescontrol.data.local.DatabaseUnavailableException
 import com.m57.hermescontrol.data.local.HermesDatabase
 import com.m57.hermescontrol.data.remote.requiresLocalNetworkPermission
 import com.m57.hermescontrol.data.tunnel.SshTunnelController
+import com.m57.hermescontrol.data.tunnel.tunnelGateHostFor
 import com.m57.hermescontrol.data.update.UpdateNoticeManager
 import com.m57.hermescontrol.data.update.WhatsNewNotice
 import com.m57.hermescontrol.data.ws.HermesWsClient
@@ -309,13 +310,13 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(token, gatedMode, url) {
             val required =
                 withContext(Dispatchers.IO) {
-                    // A tunneled connection dials the SSH server, so it decides the LAN gate.
+                    // A tunneled connection dials the SSH server or WireGuard endpoint, so it decides the LAN gate.
                     needsSavedSessionLanGate(
                         Build.VERSION.SDK_INT,
                         token,
                         gatedMode,
                         url,
-                        SshTunnelController.configFor(url)?.host,
+                        tunnelGateHostFor(url),
                     )
                 }
             val grantedOrNotRequired =

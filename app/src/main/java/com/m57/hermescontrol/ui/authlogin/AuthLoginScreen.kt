@@ -64,12 +64,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.m57.hermescontrol.R
 import com.m57.hermescontrol.data.remote.ClientCertificates
 import com.m57.hermescontrol.data.remote.ServerEndpoint
+import com.m57.hermescontrol.data.tunnel.SshTunnelController
 import com.m57.hermescontrol.profilelock.LockedLandingContent
 import com.m57.hermescontrol.profilelock.ProfileLock
 import com.m57.hermescontrol.ui.common.CustomHeadersButton
 import com.m57.hermescontrol.ui.common.HermesScaffold
 import com.m57.hermescontrol.ui.common.NavIcon
 import com.m57.hermescontrol.ui.common.SshTunnelButton
+import com.m57.hermescontrol.ui.common.WireGuardTunnelButton
 import com.m57.hermescontrol.ui.common.httpGatewayRequiringConfirmation
 import com.m57.hermescontrol.ui.common.rememberHttpGatewayConfirmation
 import okhttp3.HttpUrl
@@ -199,7 +201,7 @@ fun AuthLoginScreen(
                 }
             },
             onCancelBrowser = viewModel::cancelBrowserLogin,
-            sshTunnelButton = { enabled ->
+            tunnelButtons = { enabled ->
                 if (addGateway) {
                     SshTunnelButton(
                         baseUrl = state.baseUrl,
@@ -214,6 +216,12 @@ fun AuthLoginScreen(
                         onSaved = reprobeAfterConnectionOptionsChange,
                     )
                 }
+                WireGuardTunnelButton(
+                    baseUrl = state.baseUrl,
+                    enabled = enabled,
+                    onSaved = reprobeAfterConnectionOptionsChange,
+                    tunnelHost = viewModel.addGatewayTunnel ?: SshTunnelController,
+                )
             },
             modifier = contentModifier,
         )
@@ -268,8 +276,13 @@ internal fun AuthLoginContent(
     onPrimaryAction: () -> Unit,
     onCancelBrowser: () -> Unit,
     modifier: Modifier = Modifier,
-    sshTunnelButton: @Composable (enabled: Boolean) -> Unit = { enabled ->
+    tunnelButtons: @Composable (enabled: Boolean) -> Unit = { enabled ->
         SshTunnelButton(
+            baseUrl = state.baseUrl,
+            enabled = enabled,
+            onSaved = onConnectionOptionsSaved,
+        )
+        WireGuardTunnelButton(
             baseUrl = state.baseUrl,
             enabled = enabled,
             onSaved = onConnectionOptionsSaved,
@@ -404,6 +417,12 @@ internal fun AuthLoginContent(
             )
 
             SshTunnelButton(
+                baseUrl = state.baseUrl,
+                enabled = !state.probing && !state.isLoading && !state.lanPermissionNeeded,
+                onSaved = onConnectionOptionsSaved,
+            )
+
+            WireGuardTunnelButton(
                 baseUrl = state.baseUrl,
                 enabled = !state.probing && !state.isLoading && !state.lanPermissionNeeded,
                 onSaved = onConnectionOptionsSaved,
@@ -661,7 +680,7 @@ internal fun AuthLoginContent(
                 enabled = !busy,
                 baseUrl = state.baseUrl,
                 onConnectionOptionsSaved = onConnectionOptionsSaved,
-                sshTunnelButton = sshTunnelButton,
+                tunnelButtons = tunnelButtons,
             )
         } else {
             // Error message

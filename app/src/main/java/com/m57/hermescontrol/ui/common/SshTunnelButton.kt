@@ -44,6 +44,7 @@ import com.m57.hermescontrol.data.tunnel.SshTunnelHost
 import com.m57.hermescontrol.data.tunnel.SshTunnelProblem
 import com.m57.hermescontrol.data.tunnel.SshTunnelState
 import com.m57.hermescontrol.data.tunnel.SshTunnelStore
+import com.m57.hermescontrol.data.tunnel.WireGuardTunnelStore
 import com.m57.hermescontrol.data.tunnel.tunnelOriginOf
 import com.m57.hermescontrol.theme.HermesControlTheme
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +56,7 @@ import com.m57.hermescontrol.ui.common.ExpressiveOutlinedButton as OutlinedButto
 import com.m57.hermescontrol.ui.common.ExpressiveSwitch as Switch
 import com.m57.hermescontrol.ui.common.ExpressiveTextButton as TextButton
 
-/** String resource for a tunnel failure, shared with the sign-in flow. */
+/** String resource for a tunnel failure (SSH or WireGuard), shared with the sign-in flow. */
 fun sshTunnelFailureMessage(reason: SshTunnelFailure): Int =
     when (reason) {
         SshTunnelFailure.UNREACHABLE -> R.string.ssh_tunnel_error_unreachable
@@ -63,6 +64,11 @@ fun sshTunnelFailureMessage(reason: SshTunnelFailure): Int =
         SshTunnelFailure.HOST_KEY_CHANGED -> R.string.ssh_tunnel_error_host_key_changed
         SshTunnelFailure.FORWARDING -> R.string.ssh_tunnel_error_forwarding
         SshTunnelFailure.UNKNOWN -> R.string.ssh_tunnel_error_unknown
+        SshTunnelFailure.WIREGUARD_UNAVAILABLE -> R.string.wireguard_tunnel_error_unavailable
+        SshTunnelFailure.WIREGUARD_ENDPOINT -> R.string.wireguard_tunnel_error_endpoint_unreachable
+        SshTunnelFailure.WIREGUARD_NO_HANDSHAKE -> R.string.wireguard_tunnel_error_no_handshake
+        SshTunnelFailure.WIREGUARD_DASHBOARD -> R.string.wireguard_tunnel_error_dashboard
+        SshTunnelFailure.WIREGUARD_FAILED -> R.string.wireguard_tunnel_error_failed
     }
 
 private fun sshTunnelProblemMessage(problem: SshTunnelProblem): Int =
@@ -183,6 +189,11 @@ private fun SshTunnelDialog(
         val problem = toSave.problem()
         if (toSave.enabled && problem != null) {
             error = sshTunnelProblemMessage(problem)
+            return
+        }
+        // One transport per origin: both would claim the same routing slot.
+        if (toSave.enabled && WireGuardTunnelStore.get(origin)?.enabled == true) {
+            error = R.string.ssh_tunnel_error_wireguard_enabled
             return
         }
         error = null

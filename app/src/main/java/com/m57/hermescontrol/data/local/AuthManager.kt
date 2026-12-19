@@ -26,6 +26,7 @@ import com.m57.hermescontrol.data.remote.ServerHeaders
 import com.m57.hermescontrol.data.session.ActiveSessionHolder
 import com.m57.hermescontrol.data.tunnel.SshTunnelController
 import com.m57.hermescontrol.data.tunnel.SshTunnelStore
+import com.m57.hermescontrol.data.tunnel.WireGuardTunnelStore
 import com.m57.hermescontrol.notification.NotificationEnrollmentCleanup
 import com.m57.hermescontrol.profilelock.ProfileLock
 import com.m57.hermescontrol.theme.CustomThemeOptions
@@ -242,6 +243,7 @@ object AuthManager {
                         ServerHeaders.initialize(p)
                         // Preserve sign-in UI on a corrupt blob; transport stays fail-closed until repaired.
                         runCatching { SshTunnelStore.initialize(p) }
+                        runCatching { WireGuardTunnelStore.initialize(p) }
                         synchronized(this@AuthManager) {
                             readyPrefs = p
                             cachedToken = getTokenInternal(p)
@@ -704,6 +706,7 @@ object AuthManager {
         _baseUrlFlow.value = ""
         SshTunnelController.stop()
         SshTunnelStore.resetForTest()
+        WireGuardTunnelStore.resetForTest()
     }
 
     @VisibleForTesting
