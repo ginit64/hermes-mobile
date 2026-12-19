@@ -13,7 +13,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,12 +38,18 @@ internal interface WireGuardBackend {
     fun forward(
         handle: Int,
         target: String,
+        secret: ByteArray,
     ): Int
 
     fun probe(
         handle: Int,
         target: String,
         timeoutMs: Int,
+    ): Int
+
+    fun forwardStatus(
+        handle: Int,
+        localPort: Int,
     ): Int
 
     fun bindUpdate(handle: Int): Int
@@ -65,13 +70,19 @@ internal object NativeWireGuardBackend : WireGuardBackend {
     override fun forward(
         handle: Int,
         target: String,
-    ): Int = WireGuardNative.forward(handle, target)
+        secret: ByteArray,
+    ): Int = WireGuardNative.forward(handle, target, secret)
 
     override fun probe(
         handle: Int,
         target: String,
         timeoutMs: Int,
     ): Int = WireGuardNative.probe(handle, target, timeoutMs)
+
+    override fun forwardStatus(
+        handle: Int,
+        localPort: Int,
+    ): Int = WireGuardNative.forwardStatus(handle, localPort)
 
     override fun bindUpdate(handle: Int): Int = WireGuardNative.bindUpdate(handle)
 
@@ -84,13 +95,19 @@ internal object NativeWireGuardBackend : WireGuardBackend {
  * A supervisor coroutine resolves the endpoint outside the tunnel, starts the
  * device, opens a loopback forward to the dashboard and probes it, which also
  * performs the first handshake. Only then is the forward published to
- * [routing] as an [SshTunnelRoute]; from there on the shared OkHttp clients use
- * it exactly as they use an SSH forward. Failed attempts retry with backoff.
+ * [routing] as an [SshTunnelRoute] carrying its per-device [ForwardSecret];
+ * from there on the shared OkHttp clients use it exactly as they use an SSH
+ * forward. Failed attempts retry with backoff.
+ *
+ * While connected, a health loop queries only the native forward status. A
+ * closed forward withdraws the route (routing stays configured, so the origin
+ * fails closed) and reconnects with backoff; a failed handshake or unreachable
+ * dashboard is published as a failure while the route is kept for recovery.
  *
  * A WireGuard device has no session that can drop: it re-handshakes on demand,
  * so a connected tunnel stays up until it is stopped or reconfigured. Network
- * changes rebind its UDP socket, and restart it when the endpoint's address
- * changed.
+ * changes rebind its UDP socket, and restart it when the endpoint's address or
+ * the active network's effective MTU changed.
  *
  * States use [SshTunnelState]; a WireGuard tunnel never awaits a host key.
  */
@@ -98,11 +115,14 @@ internal open class WireGuardTunnelManagerInstance(
     private val routing: SshTunnelRoutingInstance,
     private val backend: WireGuardBackend = NativeWireGuardBackend,
     context: Context? = null,
+    private val healthIntervalMs: Long = HEALTH_INTERVAL_MS,
 ) {
     private companion object {
         private const val PROBE_TIMEOUT_MS = 10_000
+        private const val HEALTH_INTERVAL_MS = 10_000L
         private const val MIN_BACKOFF_MS = 2_000L
         private const val MAX_BACKOFF_MS = 60_000L
+        private const val DEFAULT_UNDERLYING_MTU = 1500
     }
 
     /** One dashboard origin plus the settings that reach it. */
@@ -129,6 +149,12 @@ internal open class WireGuardTunnelManagerInstance(
     @VisibleForTesting
     internal var resolveEndpoint: (String) -> InetAddress = { InetAddress.getByName(it) }
 
+    /** Underlying link MTU; tests override it without an Android network stack. */
+    @VisibleForTesting
+    internal var underlyingMtu: () -> Int = {
+        appContext?.let { WireGuardPath.underlyingMtu(it) } ?: DEFAULT_UNDERLYING_MTU
+    }
+
     private var job: Job? = null
     private var currentGen: Long = 0L
     private var target: Target? = null
@@ -136,6 +162,7 @@ internal open class WireGuardTunnelManagerInstance(
     /** Native device of the current generation; whoever clears it stops it, exactly once. */
     private var handle: Int? = null
     private var endpointAddress: InetAddress? = null
+    private var runningMtu: Int? = null
     private var networkWatch: Job? = null
 
     fun initialize(context: Context) {
@@ -147,6 +174,14 @@ internal open class WireGuardTunnelManagerInstance(
                     NetworkMonitor.networkChanges.filter { available -> available }.collect { onNetworkChanged() }
                 }
         }
+    }
+
+    /** Stops the tunnel and its network watch, for short-lived instances such as Add Gateway's candidate. */
+    @Synchronized
+    fun close() {
+        stopLocked()
+        networkWatch?.cancel()
+        networkWatch = null
     }
 
     /**
@@ -164,6 +199,10 @@ internal open class WireGuardTunnelManagerInstance(
         if (running && healthy && this.target?.changeToken() == target.changeToken()) return
 
         stopLocked()
+        startLocked(target)
+    }
+
+    private fun startLocked(target: Target) {
         val generation = ++currentGen
         this.target = target
         _activeOrigin.value = target.origin
@@ -171,6 +210,18 @@ internal open class WireGuardTunnelManagerInstance(
         // Fail closed from now on: the origin must never be dialed directly.
         routing.configure(target.host, target.port)
         job = scope.launch { supervise(target, generation) }
+    }
+
+    /** Replaces the traffic device while keeping the desired route configured and fail-closed. */
+    private fun restartLocked(target: Target) {
+        job?.cancel()
+        job = null
+        endpointAddress = null
+        runningMtu = null
+        takeHandleLocked()?.let { stale -> scope.launch { backend.stop(stale) } }
+        routing.configure(target.host, target.port)
+        routing.activate(null)
+        startLocked(target)
     }
 
     @Synchronized
@@ -183,19 +234,26 @@ internal open class WireGuardTunnelManagerInstance(
     internal fun onNetworkChanged() {
         val running =
             synchronized(this) {
-                RunningDevice(target ?: return, currentGen, handle ?: return, endpointAddress)
+                RunningDevice(target ?: return, currentGen, handle ?: return, endpointAddress, runningMtu)
             }
         val host = running.target.config.endpointHost() ?: return
         val newAddress = runCatching { resolveEndpoint(host) }.getOrNull()
+        val newMtu =
+            running.target.config.effectiveMtu(
+                runCatching { underlyingMtu() }.getOrDefault(DEFAULT_UNDERLYING_MTU),
+            )
         synchronized(this) {
             if (running.generation != currentGen || handle != running.handle) return
-            if (newAddress != null && running.endpointAddress != null && newAddress != running.endpointAddress) {
-                // The endpoint moved (dynamic DNS): reconnect to the new address.
-                stopLocked()
-                apply(running.target)
+            val addressChanged =
+                newAddress != null && running.endpointAddress != null && newAddress != running.endpointAddress
+            val mtuChanged = running.mtu != null && newMtu != running.mtu
+            if (addressChanged || mtuChanged) {
+                // The endpoint or the path's MTU changed: restart with fresh settings.
+                restartLocked(running.target)
                 return
             }
-            backend.bindUpdate(running.handle)
+            val bound = runCatching { backend.bindUpdate(running.handle) }.getOrDefault(-1)
+            if (bound != 0) restartLocked(running.target)
         }
     }
 
@@ -206,6 +264,7 @@ internal open class WireGuardTunnelManagerInstance(
         job = null
         target = null
         endpointAddress = null
+        runningMtu = null
         _activeOrigin.value = null
         takeHandleLocked()?.let { stale -> scope.launch { backend.stop(stale) } }
         // Leave the shared routing alone unless this manager set it: the SSH
@@ -219,6 +278,7 @@ internal open class WireGuardTunnelManagerInstance(
 
     private fun takeHandleLocked(): Int? = handle.also { handle = null }
 
+    @Suppress("CyclomaticComplexMethod", "ReturnCount")
     private suspend fun supervise(
         target: Target,
         generation: Long,
@@ -230,7 +290,7 @@ internal open class WireGuardTunnelManagerInstance(
                 _state.value = SshTunnelState.Connecting
             }
 
-            val localPort =
+            val established =
                 try {
                     connect(target, generation)
                 } catch (e: CancellationException) {
@@ -249,31 +309,88 @@ internal open class WireGuardTunnelManagerInstance(
 
             synchronized(this) {
                 if (generation != currentGen) return
-                routing.activate(SshTunnelRoute(target.host, target.port, localPort))
-                _state.value = SshTunnelState.Connected(localPort)
+                routing.activate(
+                    SshTunnelRoute(target.host, target.port, established.localPort, established.secret),
+                )
+                _state.value = SshTunnelState.Connected(established.localPort)
             }
-            // Nothing to watch: the device re-handshakes on demand until it is stopped.
-            awaitCancellation()
+            attempt = 0
+
+            var reconnect = false
+            while (currentCoroutineContext().isActive && !reconnect) {
+                delay(healthIntervalMs)
+                val activeHandle =
+                    synchronized(this) {
+                        if (generation != currentGen) return
+                        handle ?: return
+                    }
+                val status =
+                    runCatching {
+                        backend.forwardStatus(activeHandle, established.localPort)
+                    }.getOrDefault(-1)
+                reconnect =
+                    synchronized(this) {
+                        if (generation != currentGen) return
+                        when (status) {
+                            WireGuardNative.FORWARD_OK -> {
+                                _state.value = SshTunnelState.Connected(established.localPort)
+                                false
+                            }
+
+                            WireGuardNative.FORWARD_NO_HANDSHAKE -> {
+                                _state.value = SshTunnelState.Failed(SshTunnelFailure.WIREGUARD_NO_HANDSHAKE)
+                                false
+                            }
+
+                            WireGuardNative.FORWARD_TARGET_UNREACHABLE -> {
+                                _state.value = SshTunnelState.Failed(SshTunnelFailure.WIREGUARD_DASHBOARD)
+                                false
+                            }
+
+                            else -> {
+                                true
+                            }
+                        }
+                    }
+            }
+            if (!currentCoroutineContext().isActive) return
+            if (reconnect) {
+                val stale =
+                    synchronized(this) {
+                        if (generation != currentGen) return
+                        // Withdraw the dead forward but keep the desired route so
+                        // the origin stays fail-closed while reconnecting.
+                        routing.activate(null)
+                        endpointAddress = null
+                        runningMtu = null
+                        _state.value = SshTunnelState.Failed(SshTunnelFailure.WIREGUARD_FAILED)
+                        takeHandleLocked()
+                    }
+                stale?.let { runCatching { backend.stop(it) } }
+                attempt++
+                delay(backoffFor(attempt))
+            }
         }
     }
 
-    /** Brings up the device and its forward; returns the forward's loopback port. */
+    /** Brings up the device and its forward; returns the forward's loopback port and secret. */
     private fun connect(
         target: Target,
         generation: Long,
-    ): Int {
+    ): Established {
         val config = target.config
-        if (!backend.isAvailable()) throw WireGuardConnectException(SshTunnelFailure.WIREGUARD_UNAVAILABLE)
-        val endpointHost = config.endpointHost() ?: throw WireGuardConnectException(SshTunnelFailure.WIREGUARD_ENDPOINT)
+        if (!backend.isAvailable()) connectFailure(SshTunnelFailure.WIREGUARD_UNAVAILABLE)
+        val endpointHost = config.endpointHost() ?: connectFailure(SshTunnelFailure.WIREGUARD_ENDPOINT)
 
         // Every dial, including automatic reconnects, checks permission on the IO thread.
         val context = appContext
-        if (context != null && Build.VERSION.SDK_INT >= 37 &&
-            ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_LOCAL_NETWORK) !=
-            PackageManager.PERMISSION_GRANTED &&
-            requiresLocalNetworkPermission(Build.VERSION.SDK_INT, target.origin, endpointHost)
-        ) {
-            throw WireGuardConnectException(SshTunnelFailure.WIREGUARD_ENDPOINT)
+        if (context != null && Build.VERSION.SDK_INT >= 37) {
+            val granted =
+                ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_LOCAL_NETWORK) ==
+                    PackageManager.PERMISSION_GRANTED
+            if (!granted && requiresLocalNetworkPermission(Build.VERSION.SDK_INT, target.origin, endpointHost)) {
+                connectFailure(SshTunnelFailure.WIREGUARD_ENDPOINT)
+            }
         }
 
         // Resolve outside the tunnel: Go's own resolver cannot find Android's DNS servers.
@@ -281,19 +398,23 @@ internal open class WireGuardTunnelManagerInstance(
             try {
                 resolveEndpoint(endpointHost)
             } catch (_: UnknownHostException) {
-                throw WireGuardConnectException(SshTunnelFailure.WIREGUARD_ENDPOINT)
+                connectFailure(SshTunnelFailure.WIREGUARD_ENDPOINT)
             } catch (_: SecurityException) {
-                throw WireGuardConnectException(SshTunnelFailure.WIREGUARD_ENDPOINT)
+                connectFailure(SshTunnelFailure.WIREGUARD_ENDPOINT)
             }
 
+        val mtu =
+            config.effectiveMtu(
+                runCatching { underlyingMtu() }.getOrDefault(DEFAULT_UNDERLYING_MTU),
+            )
         val started =
             backend.start(
                 config.toUapi(address),
                 config.interfaceAddresses(),
                 config.dnsServers(),
-                config.mtu,
+                mtu,
             )
-        if (started < 0) throw WireGuardConnectException(SshTunnelFailure.WIREGUARD_FAILED)
+        if (started < 0) connectFailure(SshTunnelFailure.WIREGUARD_FAILED)
         synchronized(this) {
             if (generation != currentGen) {
                 scope.launch { backend.stop(started) }
@@ -301,24 +422,38 @@ internal open class WireGuardTunnelManagerInstance(
             }
             handle = started
             endpointAddress = address
+            runningMtu = mtu
         }
 
-        val port = backend.forward(started, config.forwardTarget())
+        val secret = ForwardSecret.generate()
+        val port = backend.forward(started, config.forwardTarget(), secret)
         val failure =
             if (port <= 0) {
                 SshTunnelFailure.WIREGUARD_FAILED
             } else {
                 when (backend.probe(started, config.forwardTarget(), PROBE_TIMEOUT_MS)) {
-                    WireGuardNative.PROBE_OK -> return port
+                    WireGuardNative.PROBE_OK -> return Established(port, secret)
                     WireGuardNative.PROBE_NO_HANDSHAKE -> SshTunnelFailure.WIREGUARD_NO_HANDSHAKE
                     WireGuardNative.PROBE_TARGET_UNREACHABLE -> SshTunnelFailure.WIREGUARD_DASHBOARD
+                    WireGuardNative.PROBE_TARGET_UNRESOLVED -> SshTunnelFailure.WIREGUARD_DASHBOARD_NAME
                     else -> SshTunnelFailure.WIREGUARD_FAILED
                 }
             }
-        val stale = synchronized(this) { if (handle == started) takeHandleLocked() else null }
+        val stale =
+            synchronized(this) {
+                if (handle == started) {
+                    endpointAddress = null
+                    runningMtu = null
+                    takeHandleLocked()
+                } else {
+                    null
+                }
+            }
         stale?.let(backend::stop)
-        throw WireGuardConnectException(failure)
+        connectFailure(failure)
     }
+
+    private fun connectFailure(failure: SshTunnelFailure): Nothing = throw WireGuardConnectException(failure)
 
     private fun backoffFor(attempt: Int): Long =
         minOf(
@@ -331,6 +466,12 @@ internal open class WireGuardTunnelManagerInstance(
         val generation: Long,
         val handle: Int,
         val endpointAddress: InetAddress?,
+        val mtu: Int?,
+    )
+
+    private data class Established(
+        val localPort: Int,
+        val secret: ByteArray,
     )
 
     private class WireGuardConnectException(

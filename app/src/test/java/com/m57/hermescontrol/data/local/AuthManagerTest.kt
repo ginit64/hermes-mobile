@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 import com.m57.hermescontrol.data.config.ConnectionProfile
+import com.m57.hermescontrol.data.tunnel.SshTunnelStore
+import com.m57.hermescontrol.data.tunnel.WireGuardTunnelStore
 import com.m57.hermescontrol.profilelock.FakeSharedPreferences
 import com.m57.hermescontrol.profilelock.ProfileLock
 import com.m57.hermescontrol.profilelock.ProfileLockStore
@@ -197,6 +199,37 @@ class AuthManagerTest {
             assertEquals(32, AuthManager.getDatabasePassword().size)
             verify(exactly = 2) { mockEditor.commit() }
         }
+
+    @Test
+    fun removingLastProfileForOriginDeletesTunnelSettingsStillUsedElsewhere() {
+        every { mockPrefs.getString("ssh_tunnel_configs", null) } returns
+            """{"http://10.0.0.2:9120":{"enabled":true},"http://10.0.0.3:9120":{"enabled":true}}"""
+        every { mockPrefs.getString("wireguard_tunnel_configs", null) } returns
+            """{"http://10.0.0.2:9120":{"enabled":true},"http://10.0.0.3:9120":{"enabled":true}}"""
+        every { mockEditor.putString(any(), any()) } returns mockEditor
+        every { mockEditor.commit() } returns true
+        SshTunnelStore.initialize(mockPrefs)
+        WireGuardTunnelStore.initialize(mockPrefs)
+
+        val originA = "http://10.0.0.2:9120/"
+        val originB = "http://10.0.0.3:9120/"
+        val first = ConnectionProfile(id = "p1", name = "First", baseUrl = originA)
+        val second = ConnectionProfile(id = "p2", name = "Second", baseUrl = originA)
+        val third = ConnectionProfile(id = "p3", name = "Third", baseUrl = originB)
+        AuthManager.saveConnectionProfiles(listOf(first, second, third))
+
+        // Removing one of two profiles on originA keeps its tunnel settings.
+        AuthManager.saveConnectionProfiles(listOf(second, third))
+        org.junit.Assert.assertNotNull(SshTunnelStore.get("http://10.0.0.2:9120"))
+        org.junit.Assert.assertNotNull(WireGuardTunnelStore.get("http://10.0.0.2:9120"))
+
+        // Removing the last profile on originA deletes its settings, keeping originB.
+        AuthManager.saveConnectionProfiles(listOf(third))
+        assertNull(SshTunnelStore.get("http://10.0.0.2:9120"))
+        assertNull(WireGuardTunnelStore.get("http://10.0.0.2:9120"))
+        org.junit.Assert.assertNotNull(SshTunnelStore.get("http://10.0.0.3:9120"))
+        org.junit.Assert.assertNotNull(WireGuardTunnelStore.get("http://10.0.0.3:9120"))
+    }
 
     @Test
     fun defaultTokenUpdateDoesNotPopulateAnotherConnectionCache() {

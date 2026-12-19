@@ -2346,7 +2346,6 @@
     <string name="ssh_tunnel_error_unknown">SSH-Tunnel fehlgeschlagen.</string>
     <string name="ssh_tunnel_error_host_key_unconfirmed">SSH-Tunnel: Bestätige den Host-Schlüssel in den SSH-Tunnel-Einstellungen (Fingerabdruck %1$s).</string>
     <string name="ssh_tunnel_error_load">SSH-Tunnel-Einstellungen konnten nicht geladen werden. Bestehende Einstellungen können nicht überschrieben werden.</string>
-    <string name="ssh_tunnel_loopback_warning">Der Tunnel bindet an einen lokalen Port auf 127.0.0.1; andere Apps auf diesem Gerät können sich mit dem offenen lokalen Port verbinden.</string>
     <string name="hosted_rooms_title">Gehostete Räume</string>
     <string name="hosted_offline">Mit einem Gateway verbinden, um gehostete Räume zu öffnen</string>
     <string name="hosted_unavailable">Dieses Gateway unterstützt keine gehosteten Räume</string>

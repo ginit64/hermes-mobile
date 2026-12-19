@@ -41,13 +41,16 @@ import com.m57.hermescontrol.data.tunnel.SshTunnelState
 import com.m57.hermescontrol.data.tunnel.SshTunnelStore
 import com.m57.hermescontrol.data.tunnel.WireGuardImportException
 import com.m57.hermescontrol.data.tunnel.WireGuardImportProblem
+import com.m57.hermescontrol.data.tunnel.WireGuardPath
 import com.m57.hermescontrol.data.tunnel.WireGuardTunnelConfig
 import com.m57.hermescontrol.data.tunnel.WireGuardTunnelHost
 import com.m57.hermescontrol.data.tunnel.WireGuardTunnelProblem
 import com.m57.hermescontrol.data.tunnel.WireGuardTunnelStore
 import com.m57.hermescontrol.data.tunnel.importWireGuardQuickConfig
 import com.m57.hermescontrol.data.tunnel.tunnelOriginOf
+import com.m57.hermescontrol.data.tunnel.wireGuardDefaultTarget
 import com.m57.hermescontrol.theme.HermesControlTheme
+import com.m57.hermescontrol.theme.LocalHermesStatusColors
 import com.m57.hermescontrol.wireguard.WireGuardNative
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -98,20 +101,20 @@ internal fun WireGuardTunnelButton(
     tunnelHost: WireGuardTunnelHost = SshTunnelController,
 ) {
     val origin = remember(baseUrl) { tunnelOriginOf(baseUrl) }
+    val defaultTarget = remember(baseUrl) { wireGuardDefaultTarget(baseUrl) }
     var editing by remember(baseUrl) { mutableStateOf(false) }
     OutlinedButton(
         onClick = { editing = true },
-        enabled = enabled && origin != null,
+        enabled = enabled && origin != null && defaultTarget != null,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(stringResource(R.string.wireguard_tunnel_title))
     }
-    if (editing && origin != null) {
-        val url = remember(baseUrl) { runCatching { java.net.URI(baseUrl) }.getOrNull() }
+    if (editing && origin != null && defaultTarget != null) {
         WireGuardTunnelDialog(
             origin = origin,
-            dashboardHost = url?.host.orEmpty().removeSurrounding("[", "]"),
-            dashboardPort = url?.port?.takeIf { it > 0 } ?: WireGuardTunnelConfig().remotePort,
+            dashboardHost = defaultTarget.first,
+            dashboardPort = defaultTarget.second,
             tunnelHost = tunnelHost,
             onClosed = { saved ->
                 editing = false
@@ -121,6 +124,7 @@ internal fun WireGuardTunnelButton(
     }
 }
 
+@Suppress("CyclomaticComplexMethod")
 @Composable
 private fun WireGuardTunnelDialog(
     origin: String,
@@ -146,6 +150,7 @@ private fun WireGuardTunnelDialog(
     val activeOrigin by tunnelHost.wireGuardActiveOrigin.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var pendingSaveConfig by remember(origin) { mutableStateOf<WireGuardTunnelConfig?>(null) }
+    val underlyingMtu = remember(context) { WireGuardPath.underlyingMtu(context) }
     val editable = draft.enabled && !saving
 
     fun edit(update: WireGuardTunnelConfig) {
@@ -155,9 +160,9 @@ private fun WireGuardTunnelDialog(
     }
 
     fun import(text: String) {
+        pasted = ""
         try {
             edit(importWireGuardQuickConfig(text, draft))
-            pasted = ""
             notice = R.string.wireguard_tunnel_imported
         } catch (e: WireGuardImportException) {
             error = wireGuardImportMessage(e.problem)
@@ -195,7 +200,12 @@ private fun WireGuardTunnelDialog(
                             }
                         }.getOrNull()
                     }
-                if (text == null) error = R.string.wireguard_tunnel_error_import_file else import(text)
+                if (text == null) {
+                    pasted = ""
+                    error = R.string.wireguard_tunnel_error_import_file
+                } else {
+                    import(text)
+                }
             }
         }
 
@@ -296,6 +306,8 @@ private fun WireGuardTunnelDialog(
                         onCheckedChange = { edit(draft.copy(enabled = it)) },
                     )
                 }
+                // Masked/value-based TextField compatibility boundary; keep VisualTransformation.
+                @Suppress("DEPRECATION")
                 OutlinedTextField(
                     value = pasted,
                     onValueChange = { pasted = it },
@@ -303,7 +315,8 @@ private fun WireGuardTunnelDialog(
                     enabled = editable,
                     minLines = 2,
                     maxLines = 6,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -369,10 +382,14 @@ private fun WireGuardTunnelDialog(
                         KeyboardType.Uri,
                         Modifier.weight(2f),
                     ) { edit(draft.copy(dns = it)) }
-                    NumberField(R.string.wireguard_tunnel_mtu, draft.mtu, editable, Modifier.weight(1f)) {
-                        edit(draft.copy(mtu = it))
-                    }
+                    MtuField(
+                        config = draft,
+                        enabled = editable,
+                        modifier = Modifier.weight(1f),
+                        onValueChange = { edit(draft.copy(mtu = it)) },
+                    )
                 }
+                MtuSummary(config = draft, underlyingMtu = underlyingMtu)
 
                 SectionLabel(R.string.wireguard_tunnel_peer_desc)
                 ConfigField(
@@ -439,13 +456,6 @@ private fun WireGuardTunnelDialog(
                     )
                 }
                 error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-                if (draft.enabled) {
-                    Text(
-                        text = stringResource(R.string.ssh_tunnel_loopback_warning),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
                 if (activeOrigin == origin && persistedConfig != null) {
                     WireGuardTunnelStatus(tunnelState)
                 }
@@ -510,6 +520,49 @@ private fun NumberField(
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = modifier,
     )
+}
+
+/** The MTU field: blank means automatic ([WireGuardTunnelConfig.AUTO_MTU]). */
+@Composable
+private fun MtuField(
+    config: WireGuardTunnelConfig,
+    enabled: Boolean,
+    modifier: Modifier,
+    onValueChange: (Int) -> Unit,
+) {
+    OutlinedTextField(
+        value = if (config.mtu == WireGuardTunnelConfig.AUTO_MTU) "" else config.mtu.toString(),
+        onValueChange = { text ->
+            val digits = text.filter { it.isDigit() }.take(5)
+            onValueChange(digits.toIntOrNull() ?: WireGuardTunnelConfig.AUTO_MTU)
+        },
+        label = { Text(stringResource(R.string.wireguard_tunnel_mtu)) },
+        placeholder = { Text(stringResource(R.string.wireguard_tunnel_mtu_auto)) },
+        singleLine = true,
+        enabled = enabled,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        modifier = modifier,
+    )
+}
+
+/** The packet size the tunnel will really use on the current network, below the narrow MTU field. */
+@Composable
+private fun MtuSummary(
+    config: WireGuardTunnelConfig,
+    underlyingMtu: Int,
+) {
+    Text(
+        text = stringResource(R.string.wireguard_tunnel_mtu_effective, config.effectiveMtu(underlyingMtu)),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (config.mtuForcedAboveBudget(underlyingMtu)) {
+        Text(
+            text = stringResource(R.string.wireguard_tunnel_mtu_ipv6_warning),
+            style = MaterialTheme.typography.bodySmall,
+            color = LocalHermesStatusColors.current.warning,
+        )
+    }
 }
 
 @Composable

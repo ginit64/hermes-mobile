@@ -53,11 +53,14 @@ func lookup(handle int32) *tunnel.Tunnel {
 }
 
 func parseAddrs(list string) ([]netip.Addr, error) {
+	if strings.TrimSpace(list) == "" {
+		return nil, nil
+	}
 	var addrs []netip.Addr
 	for _, field := range strings.Split(list, ",") {
 		field = strings.TrimSpace(field)
 		if field == "" {
-			continue
+			return nil, fmt.Errorf("empty address in %q", list)
 		}
 		addr, err := netip.ParseAddr(field)
 		if err != nil {
@@ -101,21 +104,39 @@ func hwgStart(settings string, addresses string, dns string, mtu int32) int32 {
 	return handle
 }
 
-// hwgForward opens a loopback forward to target. Returns the local port, or -1.
+// hwgForward opens a loopback forward to target. secret must be 32 bytes.
+// Returns the local port, or -1.
 //
 //export hwgForward
-func hwgForward(handle int32, target string) int32 {
+func hwgForward(handle int32, target string, secret *byte, secretLen int32) int32 {
 	t := lookup(handle)
 	if t == nil {
 		return -1
 	}
+	if secret == nil || secretLen != tunnel.ForwardSecretSize {
+		return -1
+	}
+	key := make([]byte, secretLen)
+	copy(key, unsafe.Slice(secret, int(secretLen)))
 	// target points into JNI-owned memory that is released after this call.
-	port, err := t.Forward(strings.Clone(target))
+	port, err := t.Forward(strings.Clone(target), key)
 	if err != nil {
 		androidLogger(C.ANDROID_LOG_ERROR).Printf("forward: %v", err)
 		return -1
 	}
 	return int32(port)
+}
+
+// hwgForwardStatus reports the dial state of the forward listening on
+// localPort. Returns a tunnel.ForwardStatus, or -1.
+//
+//export hwgForwardStatus
+func hwgForwardStatus(handle int32, localPort int32) int32 {
+	t := lookup(handle)
+	if t == nil {
+		return -1
+	}
+	return int32(t.ForwardStatus(int(localPort)))
 }
 
 // hwgProbe dials target once through the tunnel. Returns a tunnel.ProbeResult, or -1.
@@ -128,7 +149,8 @@ func hwgProbe(handle int32, target string, timeoutMs int32) int32 {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
 	defer cancel()
-	return int32(t.Probe(ctx, target))
+	// target points into JNI-owned memory that is released after this call.
+	return int32(t.Probe(ctx, strings.Clone(target)))
 }
 
 // hwgLastHandshake returns the newest handshake as Unix seconds, 0 for none, or -1.

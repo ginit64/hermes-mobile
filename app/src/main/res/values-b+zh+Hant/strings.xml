@@ -2155,7 +2155,6 @@
     <string name="ssh_tunnel_error_unknown">SSH 隧道失敗。</string>
     <string name="ssh_tunnel_error_host_key_unconfirmed">SSH 隧道：確認 SSH 隧道設定中的主機金鑰（指紋 %1$s）。</string>
     <string name="ssh_tunnel_error_load">無法載入 SSH 隧道設定。現有設定無法被覆蓋。</string>
-    <string name="ssh_tunnel_loopback_warning">隧道綁定至 127.0.0.1 上的本機連接埠；該裝置上的其他應用程式可能會連接到開放的本機連接埠。</string>
     <plurals name="sessions_live_work_subagents_desc">
         <item quantity="other">%1$d 子代理程式正在執行</item>
     </plurals>

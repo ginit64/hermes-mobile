@@ -1,23 +1,39 @@
 package com.m57.hermescontrol.data.tunnel
 
+import android.content.SharedPreferences
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URI
 
 class SshTunnelRoutingTest {
     private val loopback = InetAddress.getLoopbackAddress()
+
+    @BeforeEach
+    fun setUp() {
+        SshTunnelRouting.configure(null)
+        SshTunnelRouting.activate(null)
+        SshTunnelStore.resetForTest()
+        WireGuardTunnelStore.resetForTest()
+    }
 
     @AfterEach
     fun tearDown() {
         SshTunnelRouting.configure(null)
         SshTunnelRouting.activate(null)
+        SshTunnelStore.resetForTest()
+        WireGuardTunnelStore.resetForTest()
     }
 
     @Test
@@ -119,6 +135,49 @@ class SshTunnelRoutingTest {
         val addr = resolved[0]
         assertTrue(addr.isLoopbackAddress)
         assertEquals("gateway.example.com", addr.hostName)
+    }
+
+    @Test
+    fun `unresolved covered address routes to the forward`() {
+        SshTunnelRouting.activate(SshTunnelRoute("gateway.internal", 9119, 43_210))
+        val remapped =
+            SshTunnelRouting.remap(
+                InetSocketAddress.createUnresolved("gateway.internal", 9119),
+            ) as InetSocketAddress
+        assertEquals(43_210, remapped.port)
+        assertTrue(remapped.address.isLoopbackAddress)
+    }
+
+    @Test
+    fun `tunnel required matching is scheme agnostic and uses canonical host and port`() {
+        val prefs = mockk<SharedPreferences>(relaxed = true)
+        every { prefs.getString("wireguard_tunnel_configs", null) } returns
+            """{"https://tunneled.example:9443":{"enabled":true},"http://[2001:db8::1]:9120":{"enabled":true}}"""
+        WireGuardTunnelStore.initialize(prefs)
+
+        assertTrue(tunnelRequiredFor("http://tunneled.example:9443"))
+        assertTrue(tunnelRequiredFor("https://TUNNELED.example:9443/path"))
+        assertFalse(tunnelRequiredFor("http://tunneled.example:9444"))
+        assertTrue(tunnelRequiredFor("http://[2001:0db8::1]:9120/"))
+        assertFalse(tunnelRequiredFor("http://[2001:db8::1]:9121/"))
+    }
+
+    @Test
+    fun `proxy selector bypasses system proxy for required but uncovered origins`() {
+        val prefs = mockk<SharedPreferences>(relaxed = true)
+        every { prefs.getString("wireguard_tunnel_configs", null) } returns
+            """{"https://tunneled.example:9443":{"enabled":true}}"""
+        WireGuardTunnelStore.initialize(prefs)
+
+        assertEquals(
+            listOf(Proxy.NO_PROXY),
+            SshTunnelRouting.proxySelector.select(URI("http://tunneled.example:9443/")),
+        )
+        SshTunnelRouting.configure("pending.example", 9119)
+        assertEquals(
+            listOf(Proxy.NO_PROXY),
+            SshTunnelRouting.proxySelector.select(URI("http://pending.example:9119/")),
+        )
     }
 
     @Test

@@ -2091,7 +2091,6 @@
     <string name="ssh_tunnel_error_unknown">SSH tunelio klaida.</string>
     <string name="ssh_tunnel_error_host_key_unconfirmed">SSH tunelis: patvirtinkite serverio raktą SSH tunelio nustatymuose (rakto atspaudas: %1$s).</string>
     <string name="ssh_tunnel_error_load">Nepavyko įkelti SSH tunelio nustatymų. Esamų nustatymų perrašyti negalima.</string>
-    <string name="ssh_tunnel_loopback_warning">Tunelis naudoja vietinį prievadą adresu 127.0.0.1. Kitos šio įrenginio programėlės gali prisijungti prie atverto vietinio prievado.</string>
     <plurals name="sessions_live_work_subagents_desc">
         <item quantity="one">Veikia %1$d pagalbinis agentas</item>
         <item quantity="few">Veikia %1$d pagalbiniai agentai</item>

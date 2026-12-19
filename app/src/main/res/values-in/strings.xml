@@ -2155,7 +2155,6 @@
     <string name="ssh_tunnel_error_unknown">Terowongan SSH  gagal.</string>
     <string name="ssh_tunnel_error_host_key_unconfirmed">Terowongan SSH : konfirmasikan kunci host dalam pengaturan terowongan SSH (sidik jari %1$s).</string>
     <string name="ssh_tunnel_error_load">Tidak dapat memuat pengaturan terowongan SSH. Pengaturan yang ada tidak dapat ditimpa.</string>
-    <string name="ssh_tunnel_loopback_warning">Terowongan mengikat ke port lokal pada 127.0.0.1; aplikasi lain di perangkat ini mungkin terhubung ke port lokal terbuka.</string>
     <plurals name="sessions_live_work_subagents_desc">
         <item quantity="other">Subagen  %1$d berjalan</item>
     </plurals>

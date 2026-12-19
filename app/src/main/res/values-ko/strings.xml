@@ -2291,7 +2291,6 @@
     <string name="ssh_tunnel_error_unknown">SSH 터널에 실패했습니다.</string>
     <string name="ssh_tunnel_error_host_key_unconfirmed">SSH 터널: SSH 터널 설정에서 호스트 키를 확인하세요(지문 %1$s).</string>
     <string name="ssh_tunnel_error_load">SSH 터널 설정을 불러올 수 없습니다. 기존 설정을 덮어쓸 수 없습니다.</string>
-    <string name="ssh_tunnel_loopback_warning">터널이 127.0.0.1의 로컬 포트에 바인딩됩니다. 이 기기의 다른 앱이 열린 로컬 포트에 연결할 수 있습니다.</string>
     <string name="hosted_rooms_title">호스팅된 룸</string>
     <string name="hosted_offline">호스팅된 룸을 열려면 게이트웨이에 연결하세요</string>
     <string name="hosted_unavailable">이 게이트웨이는 호스팅된 룸을 지원하지 않습니다</string>

@@ -5,12 +5,19 @@ import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -20,10 +27,20 @@ import java.util.concurrent.TimeUnit
 class SshTunnelSocketRoutingTest {
     private val server = MockWebServer()
 
+    @BeforeEach
+    fun setUp() {
+        SshTunnelRouting.configure(null)
+        SshTunnelRouting.activate(null)
+        SshTunnelStore.resetForTest()
+        WireGuardTunnelStore.resetForTest()
+    }
+
     @AfterEach
     fun tearDown() {
         SshTunnelRouting.configure(null)
         SshTunnelRouting.activate(null)
+        SshTunnelStore.resetForTest()
+        WireGuardTunnelStore.resetForTest()
         runCatching { server.shutdown() }
     }
 
@@ -215,5 +232,84 @@ class SshTunnelSocketRoutingTest {
         assertNotNull(response)
         response.use { assertEquals(200, it.code) }
         assertTrue(server.requestCount == 1)
+    }
+
+    @Test
+    fun `socket writes the forward secret first for an unresolved covered address`() {
+        val secret = ForwardSecret.generate()
+        val executor = Executors.newSingleThreadExecutor()
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { forward ->
+            try {
+                val received =
+                    executor.submit(
+                        Callable {
+                            forward.accept().use { socket ->
+                                socket.soTimeout = 2_000
+                                val bytes = ByteArray(ForwardSecret.SIZE)
+                                var read = 0
+                                val input = socket.getInputStream()
+                                while (read < bytes.size) {
+                                    val count = input.read(bytes, read, bytes.size - read)
+                                    if (count < 0) break
+                                    read += count
+                                }
+                                bytes
+                            }
+                        },
+                    )
+                SshTunnelRouting.activate(
+                    SshTunnelRoute("gateway.internal", 9119, forward.localPort, secret),
+                )
+                SshTunnelRouting.socketFactory.createSocket().use { socket ->
+                    socket.connect(
+                        InetSocketAddress.createUnresolved("gateway.internal", 9119),
+                        2_000,
+                    )
+                }
+                assertArrayEquals(secret, received.get(5, TimeUnit.SECONDS))
+            } finally {
+                executor.shutdownNow()
+            }
+        }
+    }
+
+    @Test
+    fun `unresolved unrelated destination resolves through system dns and dials directly`() {
+        val executor = Executors.newSingleThreadExecutor()
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { direct ->
+            try {
+                val accepted =
+                    executor.submit(
+                        Callable {
+                            direct.accept().use { true }
+                        },
+                    )
+                SshTunnelRouting.socketFactory.createSocket().use { socket ->
+                    socket.connect(
+                        InetSocketAddress.createUnresolved("127.0.0.1", direct.localPort),
+                        2_000,
+                    )
+                }
+                assertTrue(accepted.get(5, TimeUnit.SECONDS))
+            } finally {
+                executor.shutdownNow()
+            }
+        }
+    }
+
+    @Test
+    fun `unresolved required destination that is not covered fails closed`() {
+        SshTunnelRouting.configure("gateway.internal", 9119)
+        SshTunnelRouting.activate(null)
+        val error =
+            assertThrows<IOException> {
+                SshTunnelRouting.socketFactory.createSocket().use { socket ->
+                    socket.connect(
+                        InetSocketAddress.createUnresolved("gateway.internal", 9119),
+                        1_000,
+                    )
+                }
+            }
+        assertEquals("Tunnel is not connected", error.message)
     }
 }

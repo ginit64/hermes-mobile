@@ -6,6 +6,7 @@ import com.m57.hermescontrol.data.model.VoiceLiveMode
 import com.m57.hermescontrol.data.model.VoiceLiveSessionRequest
 import com.m57.hermescontrol.data.model.VoiceLiveSessionResponse
 import com.m57.hermescontrol.data.remote.NetworkResult
+import com.m57.hermescontrol.data.remote.OkHttpProvider
 import com.m57.hermescontrol.data.repository.VoiceLiveGrantCache
 import com.m57.hermescontrol.data.repository.VoiceLiveRepository
 import com.m57.hermescontrol.voice.audio.LiveAudioEngine
@@ -843,8 +844,10 @@ class RealtimeSocketTransport(
         private const val PENDING_FRAME_LIMIT = 40
 
         fun defaultWebSocketClient(): OkHttpClient =
-            OkHttpClient
-                .Builder()
+            OkHttpProvider.routedExternal
+                .newBuilder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .writeTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(0, TimeUnit.MILLISECONDS)
                 .pingInterval(0, TimeUnit.MILLISECONDS)
                 .build()

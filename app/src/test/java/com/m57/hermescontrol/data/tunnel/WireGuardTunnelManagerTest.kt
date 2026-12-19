@@ -6,6 +6,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -23,11 +25,18 @@ internal class FakeWireGuardBackend : WireGuardBackend {
 
     @Volatile var probeResult = WireGuardNative.PROBE_OK
 
+    @Volatile var forwardStatusResult = WireGuardNative.FORWARD_OK
+
+    @Volatile var bindUpdateResult = 0
+
     /** When set, [probe] blocks until it is counted down. */
     @Volatile var probeGate: CountDownLatch? = null
     val probing = CountDownLatch(1)
 
     val started = CopyOnWriteArrayList<String>()
+    val startedMtu = CopyOnWriteArrayList<Int>()
+    val forwardSecrets = CopyOnWriteArrayList<ByteArray>()
+    val forwardTargets = CopyOnWriteArrayList<String>()
     val stopped = CopyOnWriteArrayList<Int>()
     val rebound = CopyOnWriteArrayList<Int>()
     private var next = 0
@@ -42,13 +51,19 @@ internal class FakeWireGuardBackend : WireGuardBackend {
         mtu: Int,
     ): Int {
         started += settings
+        startedMtu += mtu
         return next++
     }
 
     override fun forward(
         handle: Int,
         target: String,
-    ): Int = 40_000 + handle
+        secret: ByteArray,
+    ): Int {
+        forwardTargets += target
+        forwardSecrets += secret.copyOf()
+        return 40_000 + handle
+    }
 
     override fun probe(
         handle: Int,
@@ -60,7 +75,15 @@ internal class FakeWireGuardBackend : WireGuardBackend {
         return probeResult
     }
 
-    override fun bindUpdate(handle: Int): Int = 0.also { rebound += handle }
+    override fun forwardStatus(
+        handle: Int,
+        localPort: Int,
+    ): Int = forwardStatusResult
+
+    override fun bindUpdate(handle: Int): Int {
+        rebound += handle
+        return bindUpdateResult
+    }
 
     override fun stop(handle: Int) {
         stopped += handle
@@ -85,14 +108,17 @@ class WireGuardTunnelManagerTest {
 
     @Volatile private var endpointAddress = "203.0.113.7"
 
+    @Volatile private var underlyingMtuValue = 1500
+
     @BeforeEach
     fun setUp() {
         SshTunnelStore.resetForTest()
         WireGuardTunnelStore.resetForTest()
         routing = SshTunnelRoutingInstance()
         backend = FakeWireGuardBackend()
-        manager = WireGuardTunnelManagerInstance(routing, backend)
+        manager = WireGuardTunnelManagerInstance(routing, backend, healthIntervalMs = 25L)
         manager.resolveEndpoint = { InetAddress.getByName(endpointAddress) }
+        manager.underlyingMtu = { underlyingMtuValue }
     }
 
     @AfterEach
@@ -112,17 +138,26 @@ class WireGuardTunnelManagerTest {
     }
 
     @Test
-    fun `connected tunnel sends dashboard sockets to its loopback forward`() {
+    fun `connected tunnel sends dashboard sockets to its loopback forward with its secret`() {
         manager.apply(target)
 
         assertEquals(SshTunnelState.Connected(40_000), awaitState { it is SshTunnelState.Connected })
-        assertEquals(SshTunnelRoute("10.66.0.1", 9120, 40_000), routing.current())
+        val route = routing.current()
+        assertNotNull(route)
+        assertEquals("10.66.0.1", route?.host)
+        assertEquals(9120, route?.port)
+        assertEquals(40_000, route?.localPort)
+        assertEquals(ForwardSecret.SIZE, route?.secret?.size)
+        assertTrue(route?.secret!!.contentEquals(backend.forwardSecrets.single()))
+        assertEquals("10.66.0.1:9120", backend.forwardTargets.single())
         assertEquals(
             InetSocketAddress(InetAddress.getByName("127.0.0.1"), 40_000),
             routing.remap(InetSocketAddress("10.66.0.1", 9120)),
         )
         // The endpoint is resolved outside the tunnel and handed over as an address.
         assertTrue(backend.started.single().contains("endpoint=203.0.113.7:51820"))
+        // Default auto MTU on a 1500-byte IPv4 path is the 1280 cap.
+        assertEquals(listOf(1280), backend.startedMtu)
     }
 
     @Test
@@ -135,7 +170,7 @@ class WireGuardTunnelManagerTest {
             awaitState { it is SshTunnelState.Failed },
         )
         assertThrows<IOException> { routing.requireReady("10.66.0.1", 9120) }
-        assertEquals(listOf(0), backend.stopped)
+        eventually { backend.stopped == listOf(0) }
     }
 
     @Test
@@ -145,6 +180,17 @@ class WireGuardTunnelManagerTest {
 
         assertEquals(
             SshTunnelState.Failed(SshTunnelFailure.WIREGUARD_DASHBOARD),
+            awaitState { it is SshTunnelState.Failed },
+        )
+    }
+
+    @Test
+    fun `unresolved dashboard name is reported as its own failure`() {
+        backend.probeResult = WireGuardNative.PROBE_TARGET_UNRESOLVED
+        manager.apply(target)
+
+        assertEquals(
+            SshTunnelState.Failed(SshTunnelFailure.WIREGUARD_DASHBOARD_NAME),
             awaitState { it is SshTunnelState.Failed },
         )
     }
@@ -203,7 +249,56 @@ class WireGuardTunnelManagerTest {
         eventually { backend.stopped.contains(0) }
         Thread.sleep(100)
         assertEquals(listOf(0), backend.stopped)
-        assertEquals(SshTunnelRoute("10.66.0.1", 9120, 40_001), routing.current())
+        val route = routing.current()
+        assertEquals("10.66.0.1", route?.host)
+        assertEquals(9120, route?.port)
+        assertEquals(40_001, route?.localPort)
+        assertNotNull(route?.secret)
+    }
+
+    @Test
+    fun `health loop reconnects when the forward stops`() {
+        manager.apply(target)
+        awaitState { it == SshTunnelState.Connected(40_000) }
+        val firstSecret = routing.current()!!.secret!!
+
+        backend.forwardStatusResult = WireGuardNative.FORWARD_STOPPED
+        eventually { routing.current() == null }
+        // Desired routing stays configured, so the origin remains fail-closed.
+        assertThrows<IOException> { routing.requireReady("10.66.0.1", 9120) }
+
+        backend.forwardStatusResult = WireGuardNative.FORWARD_OK
+        assertEquals(SshTunnelState.Connected(40_001), awaitState { it == SshTunnelState.Connected(40_001) })
+        eventually { backend.stopped == listOf(0) }
+        val secondRoute = routing.current()!!
+        assertEquals(40_001, secondRoute.localPort)
+        assertNotNull(secondRoute.secret)
+        assertNotEquals(firstSecret.toList(), secondRoute.secret!!.toList())
+        assertTrue(secondRoute.secret.contentEquals(backend.forwardSecrets[1]))
+    }
+
+    @Test
+    fun `health loop reports handshake and target failures while keeping the route`() {
+        manager.apply(target)
+        awaitState { it == SshTunnelState.Connected(40_000) }
+
+        backend.forwardStatusResult = WireGuardNative.FORWARD_NO_HANDSHAKE
+        assertEquals(
+            SshTunnelState.Failed(SshTunnelFailure.WIREGUARD_NO_HANDSHAKE),
+            awaitState { it == SshTunnelState.Failed(SshTunnelFailure.WIREGUARD_NO_HANDSHAKE) },
+        )
+        assertEquals(40_000, routing.current()?.localPort)
+
+        backend.forwardStatusResult = WireGuardNative.FORWARD_TARGET_UNREACHABLE
+        assertEquals(
+            SshTunnelState.Failed(SshTunnelFailure.WIREGUARD_DASHBOARD),
+            awaitState { it == SshTunnelState.Failed(SshTunnelFailure.WIREGUARD_DASHBOARD) },
+        )
+        assertEquals(40_000, routing.current()?.localPort)
+
+        backend.forwardStatusResult = WireGuardNative.FORWARD_OK
+        assertEquals(SshTunnelState.Connected(40_000), awaitState { it == SshTunnelState.Connected(40_000) })
+        assertEquals(40_000, routing.current()?.localPort)
     }
 
     @Test
@@ -219,6 +314,33 @@ class WireGuardTunnelManagerTest {
 
         assertEquals(SshTunnelState.Connected(40_001), awaitState { it == SshTunnelState.Connected(40_001) })
         assertTrue(backend.started.last().contains("endpoint=198.51.100.9:51820"))
+        eventually { backend.stopped == listOf(0) }
+    }
+
+    @Test
+    fun `failed bindUpdate reconnects the device`() {
+        manager.apply(target)
+        awaitState { it == SshTunnelState.Connected(40_000) }
+
+        backend.bindUpdateResult = -1
+        manager.onNetworkChanged()
+
+        assertEquals(SshTunnelState.Connected(40_001), awaitState { it == SshTunnelState.Connected(40_001) })
+        eventually { backend.stopped == listOf(0) }
+        assertEquals(listOf(0), backend.rebound)
+    }
+
+    @Test
+    fun `network change restarts the device when the effective mtu changed`() {
+        manager.apply(target)
+        awaitState { it == SshTunnelState.Connected(40_000) }
+        assertEquals(listOf(1280), backend.startedMtu)
+
+        underlyingMtuValue = 1280
+        manager.onNetworkChanged()
+
+        assertEquals(SshTunnelState.Connected(40_001), awaitState { it == SshTunnelState.Connected(40_001) })
+        assertEquals(listOf(1280, 1200), backend.startedMtu)
         eventually { backend.stopped == listOf(0) }
     }
 }

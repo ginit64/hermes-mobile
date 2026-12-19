@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -26,8 +27,21 @@ import (
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
-// dialTimeout bounds one connection attempt from a forward into the tunnel.
-const dialTimeout = 15 * time.Second
+const (
+	// ForwardSecretSize is the number of bytes a forward reads before relaying.
+	ForwardSecretSize = 32
+	// defaultDialTimeout bounds one connection attempt from a forward into the tunnel.
+	defaultDialTimeout = 15 * time.Second
+	// forwardSecretTimeout bounds how long a new loopback connection may take to present its secret.
+	forwardSecretTimeout = 5 * time.Second
+	// maxForwardConns caps concurrent relayed connections per forward.
+	maxForwardConns = 64
+	// acceptBackoffMin and acceptBackoffMax bound accept-error retry delays.
+	acceptBackoffMin = 5 * time.Millisecond
+	acceptBackoffMax = time.Second
+	// handshakeLiveWindow is how recent a handshake must be for a dial failure to blame the target.
+	handshakeLiveWindow = 180 * time.Second
+)
 
 // ProbeResult classifies a [Tunnel.Probe].
 type ProbeResult int
@@ -39,6 +53,22 @@ const (
 	ProbeNoHandshake ProbeResult = 1
 	// ProbeTargetUnreachable means the handshake worked but the target did not accept.
 	ProbeTargetUnreachable ProbeResult = 2
+	// ProbeTargetUnresolved means the target host name did not resolve through the tunnel.
+	ProbeTargetUnresolved ProbeResult = 3
+)
+
+// ForwardStatus classifies the last dial outcome of a [Tunnel.Forward].
+type ForwardStatus int
+
+const (
+	// ForwardOK means the forward is idle or its most recent dial succeeded.
+	ForwardOK ForwardStatus = 0
+	// ForwardStopped means the accept loop ended unexpectedly.
+	ForwardStopped ForwardStatus = 1
+	// ForwardNoHandshake means the most recent dial failed without a recent peer handshake.
+	ForwardNoHandshake ForwardStatus = 2
+	// ForwardTargetUnreachable means the most recent dial failed while a peer handshake was live.
+	ForwardTargetUnreachable ForwardStatus = 3
 )
 
 // Tunnel is one running device and the forwards it serves.
@@ -47,18 +77,51 @@ type Tunnel struct {
 	net    *netstack.Net
 	logger *device.Logger
 
+	dialTimeout time.Duration
+
 	mu       sync.Mutex
 	closed   bool
 	forwards []*forward
 }
 
+// normalizeAddrs rejects invalid entries, unmaps IPv4-in-IPv6 forms and drops
+// duplicates before they reach netstack.CreateNetTUN, whose constructor leaks
+// workers when adding a duplicate address fails.
+func normalizeAddrs(kind string, list []netip.Addr, required bool) ([]netip.Addr, error) {
+	if len(list) == 0 {
+		if required {
+			return nil, fmt.Errorf("no %s address", kind)
+		}
+		return nil, nil
+	}
+	out := make([]netip.Addr, 0, len(list))
+	seen := make(map[netip.Addr]struct{}, len(list))
+	for _, addr := range list {
+		if !addr.IsValid() {
+			return nil, fmt.Errorf("invalid %s address", kind)
+		}
+		addr = addr.Unmap()
+		if _, ok := seen[addr]; ok {
+			continue
+		}
+		seen[addr] = struct{}{}
+		out = append(out, addr)
+	}
+	return out, nil
+}
+
 // Start brings up a device configured with UAPI settings (wg(8) set syntax)
 // and an in-process network stack that owns [addresses].
 func Start(settings string, addresses, dns []netip.Addr, mtu int, bind conn.Bind, logger *device.Logger) (*Tunnel, error) {
-	if len(addresses) == 0 {
-		return nil, errors.New("no interface address")
+	normAddrs, err := normalizeAddrs("interface", addresses, true)
+	if err != nil {
+		return nil, err
 	}
-	tunDev, tnet, err := netstack.CreateNetTUN(addresses, dns, mtu)
+	normDNS, err := normalizeAddrs("DNS", dns, false)
+	if err != nil {
+		return nil, err
+	}
+	tunDev, tnet, err := netstack.CreateNetTUN(normAddrs, normDNS, mtu)
 	if err != nil {
 		return nil, fmt.Errorf("create netstack: %w", err)
 	}
@@ -74,13 +137,18 @@ func Start(settings string, addresses, dns []netip.Addr, mtu int, bind conn.Bind
 		dev.Close()
 		return nil, fmt.Errorf("bring device up: %w", err)
 	}
-	return &Tunnel{dev: dev, net: tnet, logger: logger}, nil
+	t := &Tunnel{dev: dev, net: tnet, logger: logger, dialTimeout: defaultDialTimeout}
+	return t, nil
 }
 
 // Forward listens on an ephemeral loopback port and relays every accepted
-// connection to target ("host:port", resolved through the tunnel's DNS when it
-// is not an IP literal). It returns the listening port.
-func (t *Tunnel) Forward(target string) (int, error) {
+// connection whose first [ForwardSecretSize] bytes equal [secret] to target
+// ("host:port", resolved through the tunnel's DNS when it is not an IP
+// literal). It returns the listening port.
+func (t *Tunnel) Forward(target string, secret []byte) (int, error) {
+	if len(secret) != ForwardSecretSize {
+		return 0, fmt.Errorf("forward secret must be %d bytes", ForwardSecretSize)
+	}
 	host, portText, err := net.SplitHostPort(target)
 	if err != nil {
 		return 0, fmt.Errorf("target %q: %w", target, err)
@@ -93,7 +161,17 @@ func (t *Tunnel) Forward(target string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("listen: %w", err)
 	}
-	f := &forward{tunnel: t, listener: listener, host: host, port: uint16(port), conns: map[net.Conn]struct{}{}}
+	localPort := listener.Addr().(*net.TCPAddr).Port
+	f := &forward{
+		tunnel:    t,
+		listener:  listener,
+		localPort: localPort,
+		host:      host,
+		port:      uint16(port),
+		conns:     map[net.Conn]struct{}{},
+		closedCh:  make(chan struct{}),
+	}
+	copy(f.secret[:], secret)
 
 	t.mu.Lock()
 	if t.closed {
@@ -105,7 +183,27 @@ func (t *Tunnel) Forward(target string) (int, error) {
 	t.mu.Unlock()
 
 	go f.serve()
-	return listener.Addr().(*net.TCPAddr).Port, nil
+	return localPort, nil
+}
+
+// ForwardStatus reports the dial state of the forward listening on localPort,
+// or -1 when this tunnel has no such forward.
+func (t *Tunnel) ForwardStatus(localPort int) ForwardStatus {
+	t.mu.Lock()
+	var f *forward
+	if !t.closed {
+		for _, candidate := range t.forwards {
+			if candidate.localPort == localPort {
+				f = candidate
+				break
+			}
+		}
+	}
+	t.mu.Unlock()
+	if f == nil {
+		return -1
+	}
+	return f.status()
 }
 
 // Probe dials target through the tunnel once, which also starts the first
@@ -123,6 +221,10 @@ func (t *Tunnel) Probe(ctx context.Context, target string) ProbeResult {
 	if err == nil {
 		c.Close()
 		return ProbeOK
+	}
+	var unresolved *targetUnresolvedError
+	if errors.As(err, &unresolved) {
+		return ProbeTargetUnresolved
 	}
 	if t.LastHandshake() == 0 {
 		return ProbeNoHandshake
@@ -174,73 +276,166 @@ func (t *Tunnel) Close() {
 	t.dev.Close()
 }
 
+// targetUnresolvedError marks a dial whose host name did not resolve through
+// the tunnel DNS, distinct from a resolved host whose connection failed.
+type targetUnresolvedError struct {
+	err error
+}
+
+func (e *targetUnresolvedError) Error() string { return e.err.Error() }
+func (e *targetUnresolvedError) Unwrap() error { return e.err }
+
 func (t *Tunnel) dial(ctx context.Context, host string, port uint16) (net.Conn, error) {
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		addrs, lookupErr := t.net.LookupContextHost(ctx, host)
-		if lookupErr != nil {
-			return nil, lookupErr
-		}
-		if len(addrs) == 0 {
-			return nil, fmt.Errorf("no address for %s", host)
-		}
-		if addr, err = netip.ParseAddr(addrs[0]); err != nil {
-			return nil, err
-		}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return t.net.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(addr.Unmap(), port))
 	}
-	return t.net.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(addr.Unmap(), port))
+	c, err := t.net.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+	if err != nil {
+		var dnsErr *net.DNSError
+		if errors.As(err, &dnsErr) {
+			return nil, &targetUnresolvedError{err: err}
+		}
+		return nil, err
+	}
+	return c, nil
 }
 
 type forward struct {
-	tunnel   *Tunnel
-	listener net.Listener
-	host     string
-	port     uint16
+	tunnel    *Tunnel
+	listener  net.Listener
+	localPort int
+	host      string
+	port      uint16
+	secret    [ForwardSecretSize]byte
 
-	mu     sync.Mutex
-	closed bool
-	conns  map[net.Conn]struct{}
+	mu         sync.Mutex
+	closed     bool
+	stopped    bool
+	dialFailed bool
+	active     int
+	conns      map[net.Conn]struct{}
+	closedCh   chan struct{}
 }
 
 func (f *forward) serve() {
+	var backoff time.Duration
 	for {
 		local, err := f.listener.Accept()
 		if err != nil {
+			if f.isClosed() {
+				return
+			}
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Temporary() {
+				if backoff == 0 {
+					backoff = acceptBackoffMin
+				} else {
+					backoff *= 2
+					if backoff > acceptBackoffMax {
+						backoff = acceptBackoffMax
+					}
+				}
+				timer := time.NewTimer(backoff)
+				select {
+				case <-f.closedCh:
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				continue
+			}
+			f.markStopped()
 			return
 		}
-		if !f.track(local) {
+		backoff = 0
+		if !f.admit(local) {
 			local.Close()
-			return
+			continue
 		}
-		go f.relay(local)
+		go f.handle(local)
 	}
 }
 
-func (f *forward) relay(local net.Conn) {
-	defer f.untrack(local)
-	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+func (f *forward) handle(local net.Conn) {
+	defer f.release(local)
+	defer local.Close()
+	if !f.acceptSecret(local) {
+		return
+	}
+	timeout := f.tunnel.dialTimeout
+	if timeout <= 0 {
+		timeout = defaultDialTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	remote, err := f.tunnel.dial(ctx, f.host, f.port)
 	cancel()
 	if err != nil {
+		f.recordDial(false)
 		f.tunnel.logger.Verbosef("forward to %s:%d: %v", f.host, f.port, err)
-		local.Close()
 		return
 	}
+	f.recordDial(true)
 	if !f.track(remote) {
-		local.Close()
 		remote.Close()
 		return
 	}
 	defer f.untrack(remote)
+	defer remote.Close()
+	relayConns(local, remote)
+}
 
+// acceptSecret enforces the per-forward secret before any onward dial.
+func (f *forward) acceptSecret(local net.Conn) bool {
+	if err := local.SetReadDeadline(time.Now().Add(forwardSecretTimeout)); err != nil {
+		return false
+	}
+	var presented [ForwardSecretSize]byte
+	if _, err := io.ReadFull(local, presented[:]); err != nil {
+		return false
+	}
+	if err := local.SetReadDeadline(time.Time{}); err != nil {
+		return false
+	}
+	return subtle.ConstantTimeCompare(presented[:], f.secret[:]) == 1
+}
+
+func (f *forward) admit(c net.Conn) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed || f.active >= maxForwardConns {
+		return false
+	}
+	f.active++
+	f.conns[c] = struct{}{}
+	return true
+}
+
+func (f *forward) release(c net.Conn) {
+	f.mu.Lock()
+	delete(f.conns, c)
+	if f.active > 0 {
+		f.active--
+	}
+	f.mu.Unlock()
+}
+
+// relayConns copies between local and remote until both directions finish.
+// Clean EOF propagates a half-close; a hard error tears down both sockets so
+// the opposite copy wakes instead of hanging.
+func relayConns(local, remote net.Conn) {
 	done := make(chan struct{}, 2)
 	pipe := func(dst, src net.Conn) {
-		_, _ = io.Copy(dst, src)
-		// Pass the half-close on so request/response protocols finish cleanly.
-		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
+		_, err := io.Copy(dst, src)
+		if err == nil {
+			// Pass the half-close on so request/response protocols finish cleanly.
+			if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+				_ = cw.CloseWrite()
+			} else {
+				dst.Close()
+			}
 		} else {
 			dst.Close()
+			src.Close()
 		}
 		done <- struct{}{}
 	}
@@ -248,8 +443,48 @@ func (f *forward) relay(local net.Conn) {
 	go pipe(local, remote)
 	<-done
 	<-done
-	local.Close()
-	remote.Close()
+}
+
+func (f *forward) recordDial(ok bool) {
+	f.mu.Lock()
+	f.dialFailed = !ok
+	f.mu.Unlock()
+}
+
+func (f *forward) status() ForwardStatus {
+	f.mu.Lock()
+	stopped := f.stopped
+	closed := f.closed
+	failed := f.dialFailed
+	f.mu.Unlock()
+	if closed {
+		return -1
+	}
+	if stopped {
+		return ForwardStopped
+	}
+	if !failed {
+		return ForwardOK
+	}
+	if last := f.tunnel.LastHandshake(); last > 0 &&
+		time.Since(time.Unix(last, 0)) <= handshakeLiveWindow {
+		return ForwardTargetUnreachable
+	}
+	return ForwardNoHandshake
+}
+
+func (f *forward) isClosed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closed
+}
+
+func (f *forward) markStopped() {
+	f.mu.Lock()
+	if !f.closed {
+		f.stopped = true
+	}
+	f.mu.Unlock()
 }
 
 func (f *forward) track(c net.Conn) bool {
@@ -270,7 +505,12 @@ func (f *forward) untrack(c net.Conn) {
 
 func (f *forward) close() {
 	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return
+	}
 	f.closed = true
+	close(f.closedCh)
 	conns := f.conns
 	f.conns = map[net.Conn]struct{}{}
 	f.mu.Unlock()
