@@ -168,6 +168,7 @@ dependencies {
     implementation(libs.retrofit.converter.kotlinx.serialization)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.jsch)
+    implementation(project(":wireguard"))
     implementation(libs.unifiedpush.connector) {
         // androidx.security:security-crypto brings com.google.crypto.tink:tink-android;
         // exclude the duplicate JVM com.google.crypto.tink:tink artifact.
@@ -232,13 +233,13 @@ tasks.register<Exec>("ktlintCheck") {
     group = "verification"
     description = "Runs ktlint check."
     workingDir = rootProject.projectDir
-    commandLine("sh", "-c", "ktlint \"app/src/**/*.kt\"")
+    commandLine("sh", "-c", "ktlint \"app/src/**/*.kt\" \"wireguard/src/**/*.kt\"")
 }
 tasks.register<Exec>("ktlintFormat") {
     group = "formatting"
     description = "Runs ktlint format."
     workingDir = rootProject.projectDir
-    commandLine("sh", "-c", "ktlint -F \"app/src/**/*.kt\"")
+    commandLine("sh", "-c", "ktlint -F \"app/src/**/*.kt\" \"wireguard/src/**/*.kt\"")
 }
 
 // ── Hardcoded Color Guard (issue #622) ────────────────────────────────────

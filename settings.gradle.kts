@@ -31,3 +31,4 @@ plugins {
 
 rootProject.name = "HermesControl"
 include(":app")
+include(":wireguard")

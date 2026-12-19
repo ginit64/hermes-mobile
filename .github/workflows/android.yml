@@ -77,6 +77,7 @@ jobs:
               - 'app/**'
               # Theme documentation lives beside Kotlin sources, not assets.
               - '!app/src/main/java/**/*.md'
+              - 'wireguard/**'
               - 'gradle/**'
               - 'build.gradle.kts'
               - 'settings.gradle.kts'
@@ -252,6 +253,17 @@ jobs:
 
       - name: Run test
         run: ./gradlew test
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: wireguard/tools/libhermeswg/go.mod
+          cache-dependency-path: wireguard/tools/libhermeswg/go.sum
+
+      # The in-app WireGuard core (wireguard-go + netstack): two user-space peers on loopback.
+      - name: Run WireGuard native core tests
+        working-directory: wireguard/tools/libhermeswg
+        run: go test -race ./tunnel/
 
       # Telemetry only, never a gate: surfaces the slowest classes so perf work
       # targets real offenders.
