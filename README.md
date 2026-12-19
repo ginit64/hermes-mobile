@@ -40,6 +40,16 @@ The app connects to the Hermes dashboard over its REST API and WebSocket gateway
 
 ---
 
+## This fork
+
+This fork adds the in-app WireGuard tunnel. Its releases are signed with the fork's own key, so they cannot update upstream builds from F-Droid, Google Play or upstream's GitHub releases: uninstall those first.
+
+Install it with [Obtainium](https://obtainium.imranr.dev/) from `https://github.com/ginit64/hermes-mobile` using the default settings, or download the APK from the [fork's latest release](https://github.com/ginit64/hermes-mobile/releases/latest). The signing certificate's SHA-256 fingerprint is:
+
+    20:F9:AA:5B:EB:1B:B1:5D:4D:1A:68:BD:53:02:4D:45:B9:34:A7:64:71:75:2E:28:83:AE:A0:96:89:5E:E3:82
+
+---
+
 ## Screenshots
 
 <p align="center">
