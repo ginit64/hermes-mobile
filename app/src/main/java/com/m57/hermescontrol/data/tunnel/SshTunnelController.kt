@@ -65,7 +65,13 @@ internal class TunnelSelector(
     val ssh: SshTunnelManagerInstance,
     val wireGuard: WireGuardTunnelManagerInstance,
 ) {
+    private val transitionLock = Any()
+
     fun applyForBaseUrl(baseUrl: String?) {
+        synchronized(transitionLock) { applyLocked(baseUrl) }
+    }
+
+    private fun applyLocked(baseUrl: String?) {
         val parsed = baseUrl?.trim()?.toHttpUrlOrNull()
         val wireGuardConfig = wireGuardTunnelConfigFor(baseUrl)
         val sshConfig = if (wireGuardConfig == null) sshTunnelConfigFor(baseUrl) else null
@@ -89,8 +95,11 @@ internal class TunnelSelector(
         baseUrl: String?,
         timeoutMs: Long,
     ): SshTunnelState {
-        applyForBaseUrl(baseUrl)
-        val state = if (wireGuardTunnelConfigFor(baseUrl) != null) wireGuard.state else ssh.state
+        val state =
+            synchronized(transitionLock) {
+                applyLocked(baseUrl)
+                if (wireGuardTunnelConfigFor(baseUrl) != null) wireGuard.state else ssh.state
+            }
         val current = state.value
         if (current is SshTunnelState.Connected || current is SshTunnelState.Disabled) return current
         return withTimeoutOrNull(timeoutMs) {
@@ -99,8 +108,10 @@ internal class TunnelSelector(
     }
 
     fun stop() {
-        wireGuard.apply(null)
-        ssh.apply(null)
+        synchronized(transitionLock) {
+            wireGuard.apply(null)
+            ssh.apply(null)
+        }
     }
 }
 

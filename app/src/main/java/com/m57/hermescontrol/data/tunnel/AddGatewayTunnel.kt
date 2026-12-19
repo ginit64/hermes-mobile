@@ -28,6 +28,11 @@ internal class AddGatewayTunnel(
     internal val wireGuard = WireGuardTunnelManagerInstance(routing, context = context)
     private val tunnels = TunnelSelector(manager, wireGuard)
 
+    init {
+        // The candidate follows network changes like the main tunnel until the flow closes it.
+        context?.let(wireGuard::initialize)
+    }
+
     override val state: StateFlow<SshTunnelState> get() = manager.state
     override val activeOrigin: StateFlow<String?> get() = manager.activeOrigin
     override val wireGuardState: StateFlow<SshTunnelState> get() = wireGuard.state
@@ -78,5 +83,11 @@ internal class AddGatewayTunnel(
 
     override fun close() {
         reset()
+    }
+
+    /** Ends the candidate for good, including its network watch; the owner is going away. */
+    fun dispose() {
+        reset()
+        wireGuard.close()
     }
 }

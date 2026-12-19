@@ -2170,7 +2170,6 @@
     <string name="ssh_tunnel_error_unknown">Falha no túnel SSH .</string>
     <string name="ssh_tunnel_error_host_key_unconfirmed">Túnel SSH : confirme a chave do host nas configurações do túnel SSH (impressão digital %1$s).</string>
     <string name="ssh_tunnel_error_load">Não foi possível carregar as configurações do túnel SSH. As configurações existentes não podem ser substituídas.</string>
-    <string name="ssh_tunnel_loopback_warning">O túnel liga-se a uma porta local em 127.0.0.1; outros aplicativos neste dispositivo podem se conectar à porta local aberta.</string>
     <plurals name="sessions_live_work_subagents_desc">
         <item quantity="one">Subagente %1$d em execução</item>
         <item quantity="other">Subagentes %1$d em execução</item>

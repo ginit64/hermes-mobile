@@ -33,7 +33,7 @@ private data class RelayUnregisterBody(
  */
 internal class ConnectorRelayClient(
     private val clientProvider: () -> OkHttpClient = {
-        OkHttpProvider.external
+        OkHttpProvider.routedExternal
             .newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)

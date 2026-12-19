@@ -15,21 +15,27 @@ import javax.net.SocketFactory
  *
  * [host] and [port] are the dashboard origin's own address (the URL the app
  * uses); [localPort] is the loopback port that the tunnel's forward is
- * listening on.
+ * listening on. [secret] is the [ForwardSecret] the forward expects as the
+ * first bytes of every connection, so other apps on the device cannot use
+ * the loopback port. Only test fixtures omit it.
  */
-data class SshTunnelRoute(
+class SshTunnelRoute(
     val host: String,
     val port: Int,
     val localPort: Int,
-)
+    val secret: ByteArray? = null,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is SshTunnelRoute &&
+            host == other.host &&
+            port == other.port &&
+            localPort == other.localPort &&
+            secret.contentEquals(other.secret)
 
-private fun canonicalHost(host: String): String =
-    okhttp3.HttpUrl
-        .Builder()
-        .scheme("http")
-        .host(host.removeSurrounding("[", "]"))
-        .build()
-        .host
+    override fun hashCode(): Int = ((host.hashCode() * 31 + port) * 31 + localPort) * 31 + secret.contentHashCode()
+
+    override fun toString(): String = "SshTunnelRoute(host=$host, port=$port, localPort=$localPort)"
+}
 
 /** Routing policy exists even while a tunnel is connecting: an enabled tunnel must never dial direct. */
 internal open class SshTunnelRoutingInstance {
@@ -40,7 +46,7 @@ internal open class SshTunnelRoutingInstance {
         fun matches(
             host: String,
             port: Int,
-        ): Boolean = this.port == port && canonicalHost(this.host) == canonicalHost(host)
+        ): Boolean = this.port == port && canonicalTunnelHost(this.host) == canonicalTunnelHost(host)
     }
 
     private var route: SshTunnelRoute? = null
@@ -104,7 +110,7 @@ internal open class SshTunnelRoutingInstance {
             SshTunnelStore.all().filterValues { it.enabled }.keys +
                 WireGuardTunnelStore.all().filterValues { it.enabled }.keys
         ).mapNotNull { origin ->
-            origin.toHttpUrlOrNull()?.let { Destination(it.host, it.port) }
+            tunnelOriginHostPort(origin)?.let { (host, port) -> Destination(host, port) }
         }
 
     private fun required(
@@ -112,11 +118,18 @@ internal open class SshTunnelRoutingInstance {
         port: Int,
     ): Boolean = desired?.matches(host, port) == true || storedDestinations().any { it.matches(host, port) }
 
+    /** Proxy selection must bypass any system proxy for origins a tunnel requires, even before it is up. */
+    @Synchronized
+    internal fun isRequired(
+        host: String,
+        port: Int,
+    ): Boolean = SshTunnelStore.loadFailed || WireGuardTunnelStore.loadFailed || required(host, port)
+
     @Synchronized
     fun usesHost(host: String): Boolean {
-        val canonical = canonicalHost(host)
-        return listOfNotNull(desired?.host, route?.host).any { canonicalHost(it) == canonical } ||
-            storedDestinations().any { canonicalHost(it.host) == canonical }
+        val canonical = canonicalTunnelHost(host)
+        return listOfNotNull(desired?.host, route?.host).any { canonicalTunnelHost(it) == canonical } ||
+            storedDestinations().any { canonicalTunnelHost(it.host) == canonical }
     }
 
     /** Also runs before pooled connections are acquired, not just on new TCP connections. */
@@ -132,12 +145,17 @@ internal open class SshTunnelRoutingInstance {
         }
     }
 
+    internal data class Registration(
+        val address: SocketAddress,
+        val secret: ByteArray?,
+    )
+
     @Synchronized
     internal fun register(
         socket: Socket,
         endpoint: SocketAddress,
-    ): SocketAddress {
-        val result = remap(endpoint)
+    ): Registration {
+        val result = remapLocked(endpoint)
         if (endpoint is InetSocketAddress) sockets[socket] = Destination(endpoint.hostString, endpoint.port)
         return result
     }
@@ -149,13 +167,18 @@ internal open class SshTunnelRoutingInstance {
 
     /** Matches the original host, including IP literals for which OkHttp never calls Dns. */
     @Synchronized
-    fun remap(endpoint: SocketAddress): SocketAddress {
-        if (endpoint !is InetSocketAddress) return endpoint
+    fun remap(endpoint: SocketAddress): SocketAddress = remapLocked(endpoint).address
+
+    private fun remapLocked(endpoint: SocketAddress): Registration {
+        if (endpoint !is InetSocketAddress) return Registration(endpoint, null)
         val host = endpoint.hostString
         requireReady(host, endpoint.port)
         val current = route
         if (current != null && Destination(current.host, current.port).matches(host, endpoint.port)) {
-            return InetSocketAddress(InetAddress.getByName("127.0.0.1"), current.localPort)
+            return Registration(
+                InetSocketAddress(InetAddress.getByName("127.0.0.1"), current.localPort),
+                current.secret,
+            )
         }
         // Dns has no port argument. A synthetic result for the tunneled host must
         // not send its OTHER ports to loopback; resolve those normally here.
@@ -163,9 +186,9 @@ internal open class SshTunnelRoutingInstance {
             !host.equals(endpoint.address.hostAddress, ignoreCase = true)
         ) {
             val address = Dns.SYSTEM.lookup(host).firstOrNull() ?: throw java.net.UnknownHostException(host)
-            return InetSocketAddress(address, endpoint.port)
+            return Registration(InetSocketAddress(address, endpoint.port), null)
         }
-        return endpoint
+        return Registration(endpoint, null)
     }
 }
 
@@ -208,7 +231,7 @@ internal open class SshTunnelProxySelectorImpl(
 
     override fun select(uri: java.net.URI): List<java.net.Proxy> {
         val url = uri.toString().toHttpUrlOrNull()
-        if (url != null && routing.covers(url.host, url.port)) {
+        if (url != null && (routing.covers(url.host, url.port) || routing.isRequired(url.host, url.port))) {
             return listOf(java.net.Proxy.NO_PROXY)
         }
         return system?.select(uri) ?: listOf(java.net.Proxy.NO_PROXY)
@@ -321,7 +344,21 @@ private class SshTunnelSocket(
         timeout: Int,
     ) {
         try {
-            super.connect(routing.register(this, endpoint), timeout)
+            val registration = routing.register(this, endpoint)
+            val registeredAddress = registration.address
+            val target =
+                if (registeredAddress is InetSocketAddress && registeredAddress.isUnresolved) {
+                    val host = registeredAddress.hostString
+                    val address = Dns.SYSTEM.lookup(host).firstOrNull() ?: throw java.net.UnknownHostException(host)
+                    InetSocketAddress(address, registeredAddress.port)
+                } else {
+                    registeredAddress
+                }
+            super.connect(target, timeout)
+            registration.secret?.let { secret ->
+                outputStream.write(secret)
+                outputStream.flush()
+            }
         } catch (e: Exception) {
             close()
             throw e
