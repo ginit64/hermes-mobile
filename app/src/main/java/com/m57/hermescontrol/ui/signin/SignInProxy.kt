@@ -101,7 +101,9 @@ internal class SignInProxy(
         if (!closed.compareAndSet(false, true)) return
         runCatching { server.close() }
         acceptThread.interrupt()
-        activeSockets.toList().forEach { socket -> runCatching { socket.close() } }
+        // Relay threads remove sockets concurrently. Iterate the key set itself: its iterator
+        // is weakly consistent, while toList() threw when a socket left mid-copy.
+        for (socket in activeSockets) runCatching { socket.close() }
         activeSockets.clear()
     }
 
