@@ -24,41 +24,55 @@
         };
 
         buildToolsVersion = "37.0.0";
-        androidSdk =
-          (pkgs.androidenv.composeAndroidPackages {
-            # Toolchain pinned to the latest available on nixos-unstable (rev ffb3c9b7)
-            cmdLineToolsVersion = "22.0";
-            platformToolsVersion = "37.0.1";
+        # Must match `ndkVersion` in wireguard/build.gradle.kts: the Nix SDK is
+        # read-only, so AGP cannot download a different NDK on demand.
+        ndkVersion = "28.2.13676358";
+        androidSdkArgs = {
+          # Toolchain pinned to the latest available on nixos-unstable (rev ffb3c9b7)
+          cmdLineToolsVersion = "22.0";
+          platformToolsVersion = "37.0.1";
 
-            # Build tools
-            buildToolsVersions = [ buildToolsVersion ];
+          # Build tools
+          buildToolsVersions = [ buildToolsVersion ];
 
-            # compileSdk 37.1 (platforms/android-37.1). targetSdk stays 37:
-            # the manifest cannot name a minor SDK. Build-tools stay 37.0.0.
-            # System images are not installed in this shell.
-            platformVersions = [ "37.1" ];
+          # compileSdk 37.1 (platforms/android-37.1). targetSdk stays 37:
+          # the manifest cannot name a minor SDK. Build-tools stay 37.0.0.
+          platformVersions = [ "37.1" ];
 
-            # Emulator + system images for local AVD testing
-            includeEmulator = false;
-            includeSystemImages = false;
-            systemImageTypes = [ "google_apis" ];
-            abiVersions = [ "x86_64" ];
+          # The default shell has no emulator or system images; see `emulator` below.
+          includeEmulator = false;
+          includeSystemImages = false;
 
-            # NDK (not needed for this project, but handy)
-            includeNDK = false;
+          # NDK + CMake build the WireGuard native library (wireguard/).
+          includeNDK = true;
+          ndkVersions = [ ndkVersion ];
 
-            # Extra licenses
-            extraLicenses = [
-              "android-googletv-license"
-              "android-sdk-arm-dbt-license"
-              "android-sdk-license"
-              "android-sdk-preview-license"
-              "google-gdk-license"
-              "intel-android-extra-license"
-              "intel-android-sysimage-license"
-              "mips-android-sysimage-license"
-            ];
-          }).androidsdk;
+          # Extra licenses
+          extraLicenses = [
+            "android-googletv-license"
+            "android-sdk-arm-dbt-license"
+            "android-sdk-license"
+            "android-sdk-preview-license"
+            "google-gdk-license"
+            "intel-android-extra-license"
+            "intel-android-sysimage-license"
+            "mips-android-sysimage-license"
+          ];
+        };
+        androidSdk = (pkgs.androidenv.composeAndroidPackages androidSdkArgs).androidsdk;
+
+        # Same SDK plus the emulator and an Android 17 image with 16 KB pages,
+        # which also checks native-library page alignment.
+        androidSdkWithEmulator =
+          (pkgs.androidenv.composeAndroidPackages (
+            androidSdkArgs
+            // {
+              includeEmulator = true;
+              includeSystemImages = true;
+              systemImageTypes = [ "google_apis_ps16k" ];
+              abiVersions = [ "x86_64" ];
+            }
+          )).androidsdk;
 
         # Android CLI (agent tooling: Compose preview render, APK analysis,
         # device control). nixpkgs lags upstream, so pin the version here.
@@ -100,35 +114,49 @@
               }
             '';
         });
+        mkDevShell =
+          sdk:
+          pkgs.mkShell {
+            buildInputs =
+              # android-cli first: cmdline-tools also ships an `android`
+              # bootstrap that downloads an unpinned CLI at runtime.
+              pkgs.lib.optional (androidCliHashes ? ${system}) androidCli
+              ++ (with pkgs; [
+                # Java 21 (required for AGP 9.x / Gradle 9.x)
+                jdk21
+
+                # Android SDK (platforms, build-tools, platform-tools, NDK, CMake)
+                sdk
+
+                # Linting
+                ktlint
+
+                # The WireGuard native build downloads its own pinned Go toolchain
+                # (wireguard/tools/libwg-go/Makefile) with curl, flock and patch;
+                # `go` here only runs that module's host-side tests.
+                curl
+                util-linux
+                gnupatch
+                go
+              ]);
+
+            # Point everything at the Nix-managed SDK
+            ANDROID_HOME = "${sdk}/libexec/android-sdk";
+            ANDROID_SDK_ROOT = "${sdk}/libexec/android-sdk";
+            JAVA_HOME = "${pkgs.jdk21}";
+
+            # GRADLE_USER_HOME stays at the default ~/.gradle: Nix attrs are not
+            # shell-expanded, so "$PWD/..." gave every checkout and worktree its
+            # own cache and daemon pool, and idle daemons piled up in RAM.
+
+            # shellHook = "";
+          };
       in
       {
-        devShells.default = pkgs.mkShell {
-          buildInputs =
-            # android-cli first: cmdline-tools also ships an `android`
-            # bootstrap that downloads an unpinned CLI at runtime.
-            pkgs.lib.optional (androidCliHashes ? ${system}) androidCli
-            ++ (with pkgs; [
-              # Java 21 (required for AGP 9.x / Gradle 9.x)
-              jdk21
+        devShells.default = mkDevShell androidSdk;
 
-              # Android SDK (platforms, build-tools, platform-tools, emulator, system-images)
-              androidSdk
-
-              # Linting
-              ktlint
-            ]);
-
-          # Point everything at the Nix-managed SDK
-          ANDROID_HOME = "${androidSdk}/libexec/android-sdk";
-          ANDROID_SDK_ROOT = "${androidSdk}/libexec/android-sdk";
-          JAVA_HOME = "${pkgs.jdk21}";
-
-          # GRADLE_USER_HOME stays at the default ~/.gradle: Nix attrs are not
-          # shell-expanded, so "$PWD/..." gave every checkout and worktree its
-          # own cache and daemon pool, and idle daemons piled up in RAM.
-
-          # shellHook = "";
-        };
+        # `nix develop .#emulator`: the default shell plus emulator and system image.
+        devShells.emulator = mkDevShell androidSdkWithEmulator;
       }
     );
 }
