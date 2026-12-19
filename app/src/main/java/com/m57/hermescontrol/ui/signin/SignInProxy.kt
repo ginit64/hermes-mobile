@@ -56,7 +56,7 @@ internal fun dialThroughSocketFactory(
     try {
         socket.connect(InetSocketAddress.createUnresolved(host, port), timeoutMs)
         return socket
-    } catch (e: Exception) {
+    } catch (e: IOException) {
         runCatching { socket.close() }
         throw e
     }
@@ -101,55 +101,63 @@ internal class SignInProxy(
         if (!closed.compareAndSet(false, true)) return
         runCatching { server.close() }
         acceptThread.interrupt()
-        activeSockets.toList().forEach { socket -> runCatching { socket.close() } }
+        // Relay threads remove sockets concurrently. Iterate the key set itself: its iterator
+        // is weakly consistent, while toList() threw when a socket left mid-copy.
+        for (socket in activeSockets) runCatching { socket.close() }
         activeSockets.clear()
     }
 
     private fun acceptLoop() {
         while (!closed.get()) {
-            val client =
-                try {
-                    server.accept()
-                } catch (_: IOException) {
-                    if (closed.get()) break
-                    try {
-                        Thread.sleep(ACCEPT_RETRY_DELAY_MS)
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        break
-                    }
-                    continue
-                }
+            val client = acceptClient() ?: continue
             if (closed.get()) {
                 runCatching { client.close() }
-                break
+            } else {
+                serve(client)
             }
-            val count = connections.incrementAndGet()
-            if (count > MAX_CONNECTIONS) {
-                connections.decrementAndGet()
-                runCatching { client.close() }
-                continue
+        }
+    }
+
+    private fun acceptClient(): Socket? =
+        try {
+            server.accept()
+        } catch (_: IOException) {
+            if (!closed.get()) {
+                try {
+                    Thread.sleep(ACCEPT_RETRY_DELAY_MS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
             }
-            activeSockets.add(client)
-            val handler =
-                Thread(
-                    {
-                        try {
-                            handle(client)
-                        } catch (_: Exception) {
-                            // handle() already released the client and its slot.
-                        }
-                    },
-                    "signin-proxy-$count",
-                )
-            handler.isDaemon = true
-            try {
-                handler.start()
-            } catch (_: Throwable) {
-                activeSockets.remove(client)
-                connections.decrementAndGet()
-                runCatching { client.close() }
-            }
+            null
+        }
+
+    private fun serve(client: Socket) {
+        val count = connections.incrementAndGet()
+        if (count > MAX_CONNECTIONS) {
+            connections.decrementAndGet()
+            runCatching { client.close() }
+            return
+        }
+        activeSockets.add(client)
+        val handler =
+            Thread(
+                {
+                    try {
+                        handle(client)
+                    } catch (_: Exception) {
+                        // handle() already released the client and its slot.
+                    }
+                },
+                "signin-proxy-$count",
+            )
+        handler.isDaemon = true
+        try {
+            handler.start()
+        } catch (_: Throwable) {
+            activeSockets.remove(client)
+            connections.decrementAndGet()
+            runCatching { client.close() }
         }
     }
 
@@ -262,13 +270,7 @@ internal class SignInProxy(
                         val colon = line.indexOf(':')
                         if (colon <= 0) return@forEach
                         val name = line.substring(0, colon).trim()
-                        if (name.equals("Proxy-Authorization", ignoreCase = true) ||
-                            name.equals("Proxy-Connection", ignoreCase = true) ||
-                            name.equals("Connection", ignoreCase = true) ||
-                            name.equals("Keep-Alive", ignoreCase = true)
-                        ) {
-                            return@forEach
-                        }
+                        if (name.lowercase() in HOP_BY_HOP_HEADERS) return@forEach
                         append(line).append("\r\n")
                     }
                     append("Connection: close\r\n\r\n")
@@ -400,20 +402,27 @@ internal class SignInProxy(
     private fun parseAuthority(target: String): Pair<String, Int>? {
         val text = target.trim()
         if (text.isEmpty()) return null
-        val (host, portText) =
-            if (text.startsWith("[")) {
-                val close = text.indexOf(']')
-                if (close < 0 || text.getOrNull(close + 1) != ':') return null
-                text.substring(1, close) to text.substring(close + 2)
+        val (host, portText) = splitAuthority(text) ?: return null
+        val port = portText.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+        return host.takeIf { it.isNotBlank() }?.let { it to port }
+    }
+
+    private fun splitAuthority(text: String): Pair<String, String>? =
+        if (text.startsWith("[")) {
+            val close = text.indexOf(']')
+            if (close < 0 || text.getOrNull(close + 1) != ':') {
+                null
             } else {
-                val colon = text.lastIndexOf(':')
-                if (colon <= 0 || ':' in text.substring(0, colon)) return null
+                text.substring(1, close) to text.substring(close + 2)
+            }
+        } else {
+            val colon = text.lastIndexOf(':')
+            if (colon <= 0 || ':' in text.substring(0, colon)) {
+                null
+            } else {
                 text.substring(0, colon) to text.substring(colon + 1)
             }
-        val port = portText.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
-        if (host.isBlank()) return null
-        return host to port
-    }
+        }
 
     private fun respond(
         client: Socket,
@@ -461,6 +470,8 @@ internal class SignInProxy(
     )
 
     private companion object {
+        val HOP_BY_HOP_HEADERS = setOf("proxy-authorization", "proxy-connection", "connection", "keep-alive")
+
         fun randomToken(
             random: SecureRandom,
             byteCount: Int,
@@ -471,16 +482,15 @@ internal class SignInProxy(
                 .encodeToString(ByteArray(byteCount).also(random::nextBytes))
 
         fun headEnd(bytes: ByteArray): Int? {
+            val lf = '\n'.code.toByte()
+            val cr = '\r'.code.toByte()
             for (i in bytes.indices) {
-                if (bytes[i] != '\n'.code.toByte()) continue
-                if (i >= 3 &&
-                    bytes[i - 1] == '\r'.code.toByte() &&
-                    bytes[i - 2] == '\n'.code.toByte() &&
-                    bytes[i - 3] == '\r'.code.toByte()
-                ) {
-                    return i + 1
+                if (bytes[i] != lf) continue
+                if (i >= 3) {
+                    val crlf = bytes[i - 1] == cr && bytes[i - 2] == lf && bytes[i - 3] == cr
+                    if (crlf) return i + 1
                 }
-                if (i >= 1 && bytes[i - 1] == '\n'.code.toByte()) return i + 1
+                if (i >= 1 && bytes[i - 1] == lf) return i + 1
             }
             return null
         }
