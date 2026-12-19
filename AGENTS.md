@@ -63,6 +63,7 @@ scripts/local-ci.sh --rev <sha> --base main  # another commit; CodeQL "new" mean
 ```
 
 - Commit first: uncommitted changes are never tested. Logs and reports go to `build/local-ci/<commit>/`.
+  A green run of every job also keeps the unsigned release APK in `build/release-candidates/<commit>/`.
 - Run it before opening or updating a PR and put its summary in the PR description.
 - The workflow files remain the definition of each job. When you change a workflow, change the script to match.
 - Differences from GitHub: the instrumented job runs on the AOSP API 34 image (nixpkgs has no `aosp_atd`
@@ -107,21 +108,27 @@ The workflows below are disabled on this fork; `scripts/local-ci.sh` runs their 
 
 Gradle CI jobs validate the wrapper. New commits supersede older Android CI runs for the same PR.
 
-### Releasing (`.github/workflows/release.yml`)
+### Releasing (`scripts/release.sh`)
 
-1. Set `release-version.txt` to the intended version (without `v`) and land it on main.
-2. Wait for **Android Main Smoke** to succeed on the exact main commit you intend to tag.
-3. Push the matching `v*` tag for that commit. The `sign-release` job downloads the
-   unsigned release candidate from that commit's successful main push run, verifies its
-   package and version, and signs it without Gradle. If the artifact is missing or has
-   expired, rerun the exact main workflow run and retry the release after it succeeds.
+`.github/workflows/release.yml` does not run here. Fork releases are tagged `vX.Y.Z.N`, the Nth fork
+release on upstream `X.Y.Z` (start again at `.1` after moving to a new upstream release). Their
+versionCode is `((X*100+Y)*100+Z)*100+N`, so each release installs over the previous one, and the
+in-app updater and Obtainium treat them as stable. They are signed with the fork's own key
+(`~/.config/hermes-mobile/release.jks`, alias `hermes`, certificate SHA-256 `20:F9:AA:5B:…:89:5E:E3:82`,
+pinned in the script), never upstream's.
 
-The signing job has read-only contents and Actions permissions. The separate `publish`
-job has contents/attestations write and OIDC permission, but no signing secrets.
-`RELEASE_CERTIFICATE_SHA256` must contain the independently trusted release signer
-fingerprint. The workflow verifies APK identity, attests its bytes, and checks
-uploaded draft assets before publication. Manual dispatch must run from the
-selected tag. Existing releases, including drafts, require manual recovery.
+1. Set `release-version.txt` to `X.Y.Z.N` and land it on main.
+2. Tag that main commit (`git tag vX.Y.Z.N`) and run `scripts/local-ci.sh --rev vX.Y.Z.N`. A green run of
+   every job keeps the commit's unsigned release APK.
+3. `scripts/release.sh vX.Y.Z.N` checks the APK's package, version and 16 KB alignment, signs it (apksigner
+   asks for the key password), checks the signature against the pinned certificate, and writes the APK,
+   `version.txt` and `SHA256SUMS` to `build/release/vX.Y.Z.N/`.
+4. `git push origin vX.Y.Z.N`, then `scripts/release.sh --publish vX.Y.Z.N` uploads a draft release, checks
+   the uploaded bytes, and publishes it.
+
+Agents never sign: only the owner types the key password. Releases, drafts included, are never replaced;
+remove one by hand before publishing that tag again. If the key is lost, every install must be uninstalled
+once (its data goes with it) before a build signed with a new key can be installed.
 
 ## Code Style
 
