@@ -74,6 +74,22 @@
             }
           )).androidsdk;
 
+        # API 34 x86_64 emulator SDK for scripts/local-ci.sh, which mirrors CI's
+        # instrumented job. CI uses the aosp_atd image; nixpkgs does not package it
+        # for API 34, so this carries the plain AOSP image of the same release.
+        ciEmulatorSdk =
+          (pkgs.androidenv.composeAndroidPackages (
+            androidSdkArgs
+            // {
+              platformVersions = [ "34" ];
+              includeNDK = false;
+              includeEmulator = true;
+              includeSystemImages = true;
+              systemImageTypes = [ "default" ];
+              abiVersions = [ "x86_64" ];
+            }
+          )).androidsdk;
+
         # Android CLI (agent tooling: Compose preview render, APK analysis,
         # device control). nixpkgs lags upstream, so pin the version here.
         # Upstream ships x86_64-linux and aarch64-darwin builds only.
@@ -157,6 +173,9 @@
 
         # `nix develop .#emulator`: the default shell plus emulator and system image.
         devShells.emulator = mkDevShell androidSdkWithEmulator;
+
+        # `nix build .#ci-emulator-sdk`: used by scripts/local-ci.sh (instrumented job).
+        packages.ci-emulator-sdk = ciEmulatorSdk;
       }
     );
 }
