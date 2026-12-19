@@ -116,8 +116,8 @@ in-app updater and Obtainium treat them as stable. They are signed with the fork
 (`~/.config/hermes-mobile/release.jks`, alias `hermes`, certificate SHA-256 `20:F9:AA:5B:…:89:5E:E3:82`,
 pinned in the script), never upstream's.
 
-1. Set `release-version.txt` to `X.Y.Z.N` and land it on main.
-2. Tag that main commit (`git tag vX.Y.Z.N`) and run `scripts/local-ci.sh --rev vX.Y.Z.N`. A green run of
+1. Set `release-version.txt` to `X.Y.Z.N` and commit it on the release branch (see Git Workflow).
+2. Tag that commit (`git tag vX.Y.Z.N`) and run `scripts/local-ci.sh --rev vX.Y.Z.N`. A green run of
    every job keeps the commit's unsigned release APK.
 3. `scripts/release.sh vX.Y.Z.N` checks the APK's package, version and 16 KB alignment, signs it (apksigner
    asks for the key password), checks the signature against the pinned certificate, and writes the APK,
@@ -323,19 +323,27 @@ Access status colors via `LocalHermesStatusColors.current.success`, not
 
 ## Git Workflow
 
-### PR-Always (ENFORCED)
+### Release branch and PRs (ENFORCED)
 
-**Every change goes through a PR, targeting `main`. Never push directly to `main`.**
+`main` mirrors upstream (`Hy4ri/hermes-mobile`) and never carries fork commits or tags. The fork's work and
+its release tags live on the release branch, `feat/wireguard-tunnel`. **Work on a topic branch and open a PR
+against the release branch unless the owner says otherwise. Never push to `main`.**
 
 ```bash
-git checkout main && git pull origin main
+git checkout feat/wireguard-tunnel && git pull origin feat/wireguard-tunnel
 git checkout -b fix/issue-N-description    # or feat/...
 # make changes, run ./gradlew ktlintFormat ktlintCheck (requires Android SDK)
 git commit -m "fix(#N): description"
 scripts/local-ci.sh                        # the CI gate: every job against the committed HEAD
 git push -u origin HEAD
-gh pr create --base main --title "fix(#N): description" --body "Closes #N"
+gh pr create --repo ginit64/hermes-mobile --base feat/wireguard-tunnel \
+  --title "fix(#N): description" --body "Closes #N"
 ```
+
+`gh` defaults a fork's PRs to the upstream repository, so always pass `--repo`. To move to a new upstream
+release, fast-forward `main` to upstream's, merge or rebase the release branch onto that release's tag,
+and start the version revision again at `.1`. Rewriting the release branch is safe: each release tag keeps
+its own commit.
 
 ### Commit Conventions — STRICT
 
