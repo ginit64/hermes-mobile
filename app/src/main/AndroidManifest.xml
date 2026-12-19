@@ -41,6 +41,11 @@
             android:windowSoftInputMode="adjustResize"
             android:launchMode="singleTop"
             android:exported="true" />
+        <activity
+            android:name=".ui.signin.TunnelSignInActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.HermesControl" />
 
         <!-- The active alias owns the LAUNCHER entry and static shortcuts. MainActivity
              stays enabled as the target for notifications, widgets and explicit intents. -->
