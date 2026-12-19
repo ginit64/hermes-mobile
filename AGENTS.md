@@ -28,11 +28,17 @@ dashboard's REST API and WebSocket TUI Gateway (JSON-RPC 2.0) over a trusted LAN
 If you have a local Android SDK (`ANDROID_HOME` set), these work:
 
 ```bash
-./gradlew assembleDebug                     # full APK build
+./gradlew assembleDebug                     # full APK build (also builds wireguard/'s native library)
 ./gradlew testDebugUnitTest                 # unit tests (MockK)
 ./gradlew ktlintCheck                       # style check
 ./gradlew :app:detekt                     # Kotlin static analysis (against baseline)
+(cd wireguard/tools/libhermeswg && go test -race ./tunnel/)  # WireGuard native core, host-side
 ```
+
+The `:wireguard` module builds `libhermeswg.so` (wireguard-go + gVisor netstack) through CMake and
+`wireguard/tools/libhermeswg/Makefile`, which downloads a pinned Go toolchain into the Gradle user home
+and patches its runtime to use `CLOCK_BOOTTIME`. It needs the NDK pinned in `wireguard/build.gradle.kts`,
+plus `curl`, `flock` and `patch`. Keep `ndkVersion` and `flake.nix` in sync.
 
 **ktlint standalone fallback** (no SDK needed; not the authoritative CI gate):
 
@@ -48,7 +54,7 @@ chmod +x ktlint
 
 ### Nix dev shell & Compose preview rendering
 
-`flake.nix` provides JDK 21, Android SDK 37.1, `ktlint`, and `android-cli` (on `x86_64-linux` and `aarch64-darwin`) via `nix develop -c ...`. On Linux/NixOS, the flake wraps `android` with the X11 libraries required by the preview renderer.
+`flake.nix` provides JDK 21, Android SDK 37.1 with the NDK, `ktlint`, Go, and `android-cli` (on `x86_64-linux` and `aarch64-darwin`) via `nix develop -c ...`. On Linux/NixOS, the flake wraps `android` with the X11 libraries required by the preview renderer. `nix develop .#emulator` adds the emulator and an Android 17 x86_64 image with 16 KB pages; see [`docs/testing/wireguard-tunnel.md`](docs/testing/wireguard-tunnel.md) for an emulator walkthrough.
 
 To verify stateless `@Preview` composables headless before testing on a device:
 
@@ -254,6 +260,7 @@ for the current inset implementation.
 - **Local vs. server profiles:** `AuthManager.selectedProfileId` (`ServerStoreState`) selects the local connection profile (server URL + credentials). `AuthManager.activeProfileId` selects the server-side Hermes profile, which is local to the device (`#1764`) and need not exist in local connection profiles.
 - **Switching profiles:** Route server-profile switches through `ProfileSwitchCoordinator.switchProfile(name)` and connection-profile switches through `switchConnectionProfile(...)`. Ordering matters: `AuthManager` updates and `switched` / `connectionSwitched` emissions clear `ChatViewModel` before `HermesWsClient` reconnects and delivers `gateway.ready`.
 - **Shared Retrofit client:** Keep REST calls on `ApiClient.hermesApi` (`ApiClient.kanbanApi` is a typed alias on the same instance) and `OkHttpProvider.json` (`ignoreUnknownKeys = true`). Reserve `ApiClient.createTempService(...)` for pre-login / connection probing so shared auth, cookies, and `mockkObject(ApiClient)` stubs stay intact.
+- **Connection tunnels (SSH and WireGuard):** Both publish a loopback forward as an `SshTunnelRoute` into the shared `SshTunnelRouting`, so the origin's URL, cookies and TLS identity stay unchanged and an enabled tunnel never dials direct. `TunnelSelector` (behind `SshTunnelController` and `AddGatewayTunnel`) runs at most one per origin; the editors refuse to enable both. A manager clears the shared routing only when it owns it. Background clients skip tunnelled origins via `tunnelRequiredFor`, and the Android 17 LAN gate classifies `tunnelGateHostFor` (SSH host or WireGuard endpoint). WireGuard runs in-process (`:wireguard`, no `VpnService`), so it coexists with another VPN app.
 
 ### Data, Chat & Session State
 
@@ -366,6 +373,7 @@ com.m57.hermescontrol/
 │   ├── repository/ KanbanRepository, KanbanSyncCoordinator, VoiceNoteRepository
 │   ├── session/    ActiveSessionHolder
 │   ├── update/     AppUpdateChecker, AppUpdateCache, AppUpdateState
+│   ├── tunnel/     SSH and WireGuard tunnel configs, stores, managers, shared routing
 │   └── ws/         HermesWsClient, JSON-RPC models, WsEvent, BillingRepository
 ├── notification/   ChatNotificationService, NotificationReplyReceiver
 ├── theme/          Color, Theme, Motion, Spacing, Shapes, Type, HermesStatusColors
@@ -385,6 +393,9 @@ com.m57.hermescontrol/
 ├── ScreenRegistry.kt       entry<T> registrations for all NavKeys
 └── MainActivity.kt
 ```
+
+The `:wireguard` Gradle module holds `WireGuardNative` (JNI) and `tools/libhermeswg/` (Go: `tunnel/` core with
+host tests, `api_android.go` + `jni.c` exports, `cmd/testpeer` user-space test server).
 
 ## Further Reading
 
