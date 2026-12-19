@@ -260,7 +260,7 @@ for the current inset implementation.
 - **Local vs. server profiles:** `AuthManager.selectedProfileId` (`ServerStoreState`) selects the local connection profile (server URL + credentials). `AuthManager.activeProfileId` selects the server-side Hermes profile, which is local to the device (`#1764`) and need not exist in local connection profiles.
 - **Switching profiles:** Route server-profile switches through `ProfileSwitchCoordinator.switchProfile(name)` and connection-profile switches through `switchConnectionProfile(...)`. Ordering matters: `AuthManager` updates and `switched` / `connectionSwitched` emissions clear `ChatViewModel` before `HermesWsClient` reconnects and delivers `gateway.ready`.
 - **Shared Retrofit client:** Keep REST calls on `ApiClient.hermesApi` (`ApiClient.kanbanApi` is a typed alias on the same instance) and `OkHttpProvider.json` (`ignoreUnknownKeys = true`). Reserve `ApiClient.createTempService(...)` for pre-login / connection probing so shared auth, cookies, and `mockkObject(ApiClient)` stubs stay intact.
-- **Connection tunnels (SSH and WireGuard):** Both publish a loopback forward as an `SshTunnelRoute` into the shared `SshTunnelRouting`, so the origin's URL, cookies and TLS identity stay unchanged and an enabled tunnel never dials direct. `TunnelSelector` (behind `SshTunnelController` and `AddGatewayTunnel`) runs at most one per origin; the editors refuse to enable both. A manager clears the shared routing only when it owns it. Background clients skip tunnelled origins via `tunnelRequiredFor`, and the Android 17 LAN gate classifies `tunnelGateHostFor` (SSH host or WireGuard endpoint). WireGuard runs in-process (`:wireguard`, no `VpnService`), so it coexists with another VPN app.
+- **Connection tunnels (SSH and WireGuard):** Both publish a loopback forward as an `SshTunnelRoute` into the shared `SshTunnelRouting`, so the origin's URL, cookies and TLS identity stay unchanged and an enabled tunnel never dials direct. Every forward is gated by a per-start `ForwardSecret`: the routing socket writes it first and the forward drops connections without it, so other apps cannot use the loopback port. `TunnelSelector` (behind `SshTunnelController` and `AddGatewayTunnel`) serializes transitions and runs at most one tunnel per origin; the editors refuse to enable both. A manager clears the shared routing only when it owns it. Background and auxiliary clients go through `tunnelRequiredFor` / `OkHttpProvider.routedExternal`, and the Android 17 LAN gate classifies `tunnelGateHostFor` (SSH host or WireGuard endpoint). WireGuard runs in-process (`:wireguard`, no `VpnService`), so it coexists with another VPN app; its MTU defaults to automatic (`WireGuardTunnelConfig.effectiveMtu`, budgeted against the active network, e.g. another VPN's 1280). Browser sign-in for a tunnelled origin uses `ui/signin/` (WebView + authenticated loopback proxy via `SshTunnelRouting.socketFactory`) instead of a Custom Tab.
 
 ### Data, Chat & Session State
 
@@ -395,7 +395,7 @@ com.m57.hermescontrol/
 ```
 
 The `:wireguard` Gradle module holds `WireGuardNative` (JNI) and `tools/libhermeswg/` (Go: `tunnel/` core with
-host tests, `api_android.go` + `jni.c` exports, `cmd/testpeer` user-space test server).
+host tests, `api_android.go` + `jni.c` exports, `cmd/testpeer` user-space test server with `-sink` and `-route`).
 
 ## Further Reading
 
