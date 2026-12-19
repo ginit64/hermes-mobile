@@ -9,7 +9,7 @@
 #              scripts/local-ci.sh run of every job must have kept that commit's
 #              unsigned release APK.
 #   --publish  also publish the signed files as a GitHub release on origin (or
-#              GH_REPO). Push the tag first; its commit must be on origin/main.
+#              GH_REPO). Push the tag first.
 #
 # apksigner prompts for the key password; the script never reads or stores it.
 # The signed APK, version.txt and SHA256SUMS land in build/release/TAG/; a later
@@ -113,8 +113,6 @@ export GH_REPO
 
 remote_tag="$(git -C "$ROOT" ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | awk 'END { print $1 }')"
 [[ $remote_tag == "$sha" ]] || die "origin's $tag is not ${sha:0:12}; push it with: git push origin $tag"
-git -C "$ROOT" fetch --quiet origin main
-git -C "$ROOT" merge-base --is-ancestor "$sha" FETCH_HEAD || die "$tag is not on origin/main; release from main"
 
 downloads="$(mktemp -d "${TMPDIR:-/tmp}/hermes-release.XXXXXX")"
 trap 'rm -rf "$downloads"' EXIT
