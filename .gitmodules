@@ -1,0 +1,3 @@
+[submodule "wireguard/tools/wgtunnel"]
+	path = wireguard/tools/wgtunnel
+	url = ../wgtunnel.git

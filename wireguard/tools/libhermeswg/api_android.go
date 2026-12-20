@@ -25,7 +25,7 @@ import (
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 
-	"hermescontrol/wireguard/tunnel"
+	"github.com/ginit64/wgtunnel/tunnel"
 )
 
 const logTag = "Hermes/WireGuard"
