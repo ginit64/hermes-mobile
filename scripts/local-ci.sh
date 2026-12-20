@@ -63,6 +63,14 @@ trap cleanup EXIT
 add_worktree() {
   git -C "$ROOT" worktree add --quiet --detach "$1" "$sha"
   worktrees+=("$1")
+  local sub_url
+  sub_url="$(git -C "$ROOT" config --local --get submodule.wireguard/tools/wgtunnel.url || true)"
+  if [[ -n "$sub_url" ]]; then
+    git -C "$1" -c protocol.file.allow=always \
+      -c "submodule.wireguard/tools/wgtunnel.url=$sub_url" submodule update --init --recursive --quiet
+  else
+    git -C "$1" -c protocol.file.allow=always submodule update --init --recursive --quiet
+  fi
 }
 SRC="$WORK/src"
 add_worktree "$SRC"
@@ -125,10 +133,10 @@ job_unit() {
 }
 
 job_go() {
-  local dir="$SRC/wireguard/tools/libhermeswg" version
+  local dir="$SRC/wireguard/tools/wgtunnel" version
   version="$(sed -n 's/^GO_VERSION := //p' "$dir/Makefile")"
   # -count=1: a fresh CI runner has no test cache either.
-  in_shell "$dir" env GOTOOLCHAIN="go$version" go test -race -count=1 ./tunnel/
+  in_shell "$dir" env GOTOOLCHAIN="go$version" go test -race -count=1 ./...
   detail "go$version"
 }
 

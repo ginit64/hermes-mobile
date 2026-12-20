@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Builds libhermeswg.so (wireguard-go + gVisor netstack + JNI glue) through
-# libhermeswg/Makefile, once per ABI. Adapted from wireguard-android's
-# tunnel/tools/CMakeLists.txt.
+# Builds libhermeswg.so (JNI glue over the shared wgtunnel library) through
+# libhermeswg/Makefile, which includes the wgtunnel submodule's Makefile, once
+# per ABI. Adapted from wireguard-android's tunnel/tools/CMakeLists.txt.
 
 cmake_minimum_required(VERSION 3.22)
 project("HermesWireGuard" C)

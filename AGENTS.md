@@ -32,12 +32,14 @@ If you have a local Android SDK (`ANDROID_HOME` set), these work:
 ./gradlew testDebugUnitTest                 # unit tests (MockK)
 ./gradlew ktlintCheck                       # style check
 ./gradlew :app:detekt                     # Kotlin static analysis (against baseline)
-(cd wireguard/tools/libhermeswg && go test -race ./tunnel/)  # WireGuard native core, host-side
+(cd wireguard/tools/wgtunnel && go test -race ./...)  # WireGuard native core, host-side
 ```
 
-The `:wireguard` module builds `libhermeswg.so` (wireguard-go + gVisor netstack) through CMake and
-`wireguard/tools/libhermeswg/Makefile`, which downloads a pinned Go toolchain into the Gradle user home
-and patches its runtime to use `CLOCK_BOOTTIME`. It needs the NDK pinned in `wireguard/build.gradle.kts`,
+The `:wireguard` module builds `libhermeswg.so` (JNI glue over the `wireguard/tools/wgtunnel` submodule's
+wireguard-go + gVisor netstack) through CMake and `wireguard/tools/libhermeswg/Makefile`, which includes
+`wireguard/tools/wgtunnel/Makefile` and downloads a pinned Go toolchain into the Gradle user home and
+patches its runtime to use `CLOCK_BOOTTIME`. Initialize the submodule with
+`git submodule update --init --recursive`. It needs the NDK pinned in `wireguard/build.gradle.kts`,
 plus `curl`, `flock` and `patch`. Keep `ndkVersion` and `flake.nix` in sync.
 
 **ktlint standalone fallback** (no SDK needed; not the authoritative CI gate):
@@ -432,8 +434,9 @@ com.m57.hermescontrol/
 └── MainActivity.kt
 ```
 
-The `:wireguard` Gradle module holds `WireGuardNative` (JNI) and `tools/libhermeswg/` (Go: `tunnel/` core with
-host tests, `api_android.go` + `jni.c` exports, `cmd/testpeer` user-space test server with `-sink` and `-route`).
+The `:wireguard` Gradle module holds `WireGuardNative` (JNI) and `tools/libhermeswg/` (JNI glue: `api_android.go`
++ `jni.c`) over the shared `tools/wgtunnel/` submodule (Go `tunnel/` core with host tests, `capi/` C API, and
+`cmd/testpeer` user-space test server with `-sink` and `-route`).
 
 ## Further Reading
 

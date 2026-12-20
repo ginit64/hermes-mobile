@@ -127,6 +127,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -192,6 +194,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -237,6 +241,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -281,6 +287,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -303,14 +311,14 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          # Same Go as the shipped library: keep in sync with GO_VERSION in wireguard/tools/libhermeswg/Makefile.
+          # Same Go as the shipped library: keep in sync with GO_VERSION in wireguard/tools/wgtunnel/Makefile.
           go-version: '1.27.5'
-          cache-dependency-path: wireguard/tools/libhermeswg/go.sum
+          cache-dependency-path: wireguard/tools/wgtunnel/go.sum
 
       # The in-app WireGuard core (wireguard-go + netstack): two user-space peers on loopback.
       - name: Run WireGuard native core tests
-        working-directory: wireguard/tools/libhermeswg
-        run: go test -race ./tunnel/
+        working-directory: wireguard/tools/wgtunnel
+        run: go test -race ./...
 
       # Telemetry only, never a gate: surfaces the slowest classes so perf work
       # targets real offenders.
@@ -352,6 +360,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -396,6 +406,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -433,6 +445,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
